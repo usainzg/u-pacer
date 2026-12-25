@@ -2,7 +2,7 @@
 const CACHE = 'u-pacer';
 // Every file of the app. A new file must be added here, or the app will not open offline: the tests check it.
 const MODULES = [
-  'app', 'course', 'follow', 'format', 'fuel', 'gpx', 'library', 'pace', 'recording', 'sample', 'share', 'simulate', 'stations',
+  'app', 'course', 'follow', 'format', 'fuel', 'gpx', 'library', 'link', 'pace', 'recording', 'sample', 'share', 'simulate', 'stations',
   'store', 'sun', 'ui/charts', 'ui/dom', 'ui/views',
 ];
 const FILES = ['./', 'css/style.css', 'manifest.webmanifest', 'icons/192.png', ...MODULES.map((f) => `js/${f}.js`)];

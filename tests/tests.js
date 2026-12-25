@@ -1,4 +1,4 @@
-import { between, climb, descents, measure, passes, steepness, summits } from '../js/course.js';
+import { ascents, between, climb, descents, measure, passes, steepness, summits } from '../js/course.js';
 import { clock, moment, pace, parsePace, parseSpan, sinceStart, span } from '../js/format.js';
 import { follow, timeAt } from '../js/follow.js';
 import { planFuel } from '../js/fuel.js';
@@ -7,8 +7,9 @@ import { GRADES, estimate, learn, paceAt, piecesOf, shares, tired } from '../js/
 import { readRecording } from '../js/recording.js';
 import { SAMPLE_STATIONS, sampleDate, samplePoints } from '../js/sample.js';
 import { drop, everyRace, keep, take } from '../js/library.js';
+import { packPlan, unpackPlan } from '../js/link.js';
 import { readStations } from '../js/stations.js';
-import { clean, fresh } from '../js/store.js';
+import { clean, fresh, loadGuest, saveGuest } from '../js/store.js';
 import { crewText, watchGpx } from '../js/share.js';
 import { simulate } from '../js/simulate.js';
 import { darkness, sunHeight } from '../js/sun.js';
@@ -229,6 +230,51 @@ test('crew message: only crew stations, with times and what to bring', () => {
   };
   const text = crewText(m, () => [{ text: '2 × Gel' }]);
   ok(!text.includes('Hut'), 'no crew there'); ok(/School, km 7.2\nLikely 2:00, between 1:59 and 2:01\nCut-off 2:30\nBring: 1.0 L of water, 2 × Gel/.test(text), text); ok(text.endsWith('Call me'), 'note');
+});
+
+// ---- a plan in a link ----
+const timed = (state) => {
+  const c = measure(state.race.points), stops = state.race.stations.map((s) => ({ at: s.km * 1000, stop: s.stop * 60, cutoff: s.cutoff }));
+  return [c, simulate(c, [], stops, state.runner, MIDNIGHT).points.map((p) => p.likely)];
+};
+test('link: the same race on another phone, within a minute, and without the runs', async () => {
+  const s = fresh('Europe/Madrid');
+  s.race.stations[0].name = 'Büro <1> 🏔'; s.race.log = { x: 100 }; s.runner.fade = 2.5; s.race.note = 'Call me';
+  s.runner.runs = [{ id: 'secret', name: 'Home run', km: 10, hours: 1, on: true, pieces: [[1, 2, 3]] }];
+  const [course, times] = timed(s), link = await packPlan(s, course), back = clean(await unpackPlan(link), 'UTC'), [c, again] = timed(back);
+  ok(/^[\w-]+$/.test(link) && link.length < 4000, `length ${link.length}`);
+  near(c.distance, course.distance, 1); near(c.up, course.up, 15); ok(c.rough && !course.rough, 'known to be rough');
+  times.forEach((t, i) => near(again[i], t, 60, `point ${i}`));
+  eq([back.race.stations[0].name, back.race.log, back.runner.fade, back.race.note, back.runner.runs, back.race.zone], ['Büro <1> 🏔', { x: 100 }, 2.5, 'Call me', [], 'Europe/Madrid']);
+  ok(!JSON.stringify(await unpackPlan(link)).includes('Home run'), 'runs stay home');
+});
+test('link: without elevation, and broken links are refused', async () => {
+  const s = fresh('UTC'); s.race.points = s.race.points.map(([x, y]) => [x, y, null]);
+  const course = measure(s.race.points), link = await packPlan(s, course), back = clean(await unpackPlan(link), 'UTC');
+  eq(measure(back.race.points).hasEle, false); near(measure(back.race.points).distance, course.distance, 1);
+  for (const bad of ['', 'x', link.slice(0, -40), '%%%']) {
+    let refused = false;
+    try { refused = !clean(await unpackPlan(bad), 'UTC'); } catch { refused = true; }
+    ok(refused, `refused: ${bad.slice(0, 5)}`);
+  }
+  const odd = clean({ race: { points: [[0, 0, 1, 0], [0, 1, 2, 50], [0, 2, 3, 40]] } }, 'UTC');
+  eq(odd.race.points[0].length, 3, 'distances that go back are not used');
+});
+test('link: kept apart from your own plan, and only the last few', () => {
+  const s = fresh('UTC'), own = localStorage.getItem('u-pacer');
+  for (let i = 0; i < 8; i++) { s.race.note = `n${i}`; ok(saveGuest(s, `link${i}`), 'saved'); }
+  eq([loadGuest('link0', 'UTC'), loadGuest('link7', 'UTC').race.note, loadGuest('link2', 'UTC').race.note], [null, 'n7', 'n2']);
+  eq(localStorage.getItem('u-pacer'), own);
+  for (const k of Object.keys(localStorage)) if (k.startsWith('u-pacer-shared')) localStorage.removeItem(k);
+});
+test('climbs: where, how much, how steep', () => {
+  const c = measure(line(10000, (d) => (d < 2000 ? 100 : d < 6000 ? 100 + (d - 2000) * 0.1 : 500 - (d - 6000) * 0.1)));
+  const [a, ...more] = ascents(c); eq(more.length, 0);
+  near(a.from, 2000, 150); near(a.to, 6000, 150); near(a.gain, 400, 5); near(a.grade, 10, 0.5); eq(descents(c).length, 1);
+});
+test('goal alone gives the same answer, faster', () => {
+  const full = simulate(flat, [], [], RUNNER, NOON, { goal: 6600 }).goal, quick = simulate(flat, [], [], RUNNER, NOON, { goal: 6600, only: 'goal' }).goal;
+  eq(quick.push, full.push); eq(quick.chance, null);
 });
 
 // ---- comparing with a recording ----

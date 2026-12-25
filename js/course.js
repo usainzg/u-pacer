@@ -50,12 +50,13 @@ export function along(xs, ys) {
 }
 
 /**
- * points: [lng, lat, ele|null]. Gives { distance, step, count, ele, grade, hasEle, eleAt, up, down, cum, points }.
+ * points: [lng, lat, ele|null], and in a plan from a link also the distance there, as the line itself is only rough
+ * (`rough` is then true). Gives { distance, step, count, ele, grade, hasEle, eleAt, up, down, cum, points }.
  * `ele` has count + 1 heights; `grade` has the gradient in % of each step, measured over 100 m.
  */
 export function measure(points) {
-  const cum = [0];
-  for (let i = 1; i < points.length; i++) cum.push(cum[i - 1] + metres(points[i - 1], points[i]));
+  const known = points[0].length > 3, cum = known ? points.map((p) => p[3]) : [0];
+  if (!known) for (let i = 1; i < points.length; i++) cum.push(cum[i - 1] + metres(points[i - 1], points[i]));
   const distance = cum.at(-1);
   const raw = filled(points.map((p) => p[2]), cum), hasEle = raw !== null;
   const rawAt = hasEle ? along(cum, raw) : () => 0;
@@ -77,7 +78,7 @@ export function measure(points) {
     const mid = (i + 0.5) * step, a = Math.max(0, mid - 50), b = Math.min(distance, mid + 50);
     return b > a ? ((eleAt(b) - eleAt(a)) / (b - a)) * 100 : 0;
   });
-  return { distance, step, count, ele, grade, hasEle, eleAt, ...climb(smooth), cum, points };
+  return { distance, step, count, ele, grade, hasEle, eleAt, ...climb(smooth), cum, points, rough: known };
 }
 
 /** Climb and drop between two distances. */
@@ -146,6 +147,10 @@ export function descents(course) {
   close();
   return out;
 }
+
+/** The long climbs: [{ from, to, gain, grade }]. A climb is a descent of the same line upside down. */
+export const ascents = (course) =>
+  descents({ ...course, ele: course.ele.map((e) => -e) }).map(({ from, to, drop, grade }) => ({ from, to, gain: drop, grade: -grade }));
 
 /** How rough a descent is. `slow` is the extra time compared with the descents in your own runs. */
 export const ROUGH = [

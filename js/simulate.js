@@ -36,12 +36,14 @@ const pick = (sorted, share) => {
  * goal: seconds to finish in, or null. With a goal every step is made faster or slower by the same share, and the result
  * has goal: { push, chance, reached }: 0.05 is 5% slower than your own pace, `chance` how often your own pace is enough.
  *
+ * only: 'goal' works out just that, without the chance, which is much faster.
+ *
  * Gives { points, sections, clockAt, darkAt, goal }. points[0] is the start and the last is the finish, each with
  * { at, best, likely, worst, leave, chance }: seconds since the start, `leave` after the likely stop, and
  * `chance` the share of races inside the cut-off. sections[i] runs from points[i] to points[i + 1], with
  * { distance, up, down, best, likely, worst, dark, mayBeDark, heat }, in seconds on the move.
  */
-export function simulate(course, slopes, stops, runner, start, { startMinute = 0, limit = null, goal = null, real = [], slow = [], heat = 0 } = {}) {
+export function simulate(course, slopes, stops, runner, start, { startMinute = 0, limit = null, goal = null, real = [], slow = [], heat = 0, only = null } = {}) {
   const { count, step, grade } = course;
   const plain = new Float64Array(count), rough = new Float64Array(count), night = new Float64Array(count);
   for (let i = 0; i < count; i++) {
@@ -117,7 +119,7 @@ export function simulate(course, slopes, stops, runner, start, { startMinute = 0
 
   let aim = null;
   if (goal) {
-    const chance = often().arrivals.at(-1).filter((t) => t <= goal).length / TIMES;
+    const chance = only ? null : often().arrivals.at(-1).filter((t) => t <= goal).length / TIMES;
     let low = 0.3, high = 4;
     for (let n = 0; n < 30; n++) {
       const mid = (low + high) / 2;
@@ -127,6 +129,7 @@ export function simulate(course, slopes, stops, runner, start, { startMinute = 0
     for (let i = 0; i < count; i++) plain[i] *= push;
     even.pace = 1;
     aim = { push: push - 1, chance, reached: push > 0.31 && push < 3.99 };
+    if (only) return { goal: aim };
   }
   const clocks = new Float64Array(count + 1), likely = race(even, clocks), { arrivals, lengths } = often();
   const range = (all, middleValue) => {

@@ -53,6 +53,7 @@ function goalLine(goal, { push, chance, reached }) {
 /** The real times of a recording of this race, beside the predicted ones. */
 function compared(m) {
   const { actual } = m.race;
+  if (m.course.rough) return ''; // a plan from a link has no line to compare with
   if (!actual) return html`<div class="compare"><p class="soft">Have you run this race before? Add the recording to see how close the prediction comes.</p>
     <button type="button" data-do="choose" data-input="actual-file">Compare with a recording</button></div>`;
   const all = m.sim.points.slice(1), real = all.map((p) => timeAt(actual.marks, p.at)), seen = real.filter((t) => t !== null).length;
@@ -92,7 +93,11 @@ export function splits(m) {
     ${sim.goal && html`<p class="${sim.goal.push < -0.05 ? 'warn' : 'soft'}">These times and cut-off odds hold only if you can keep up the goal pace. Clear the goal to see them at your own pace.</p>`}
     <p class="soft">The race is run 500 times with good and bad days. One in ten is faster than best, and one in ten slower than worst. A cut-off is safe when at least 95% of them make it, and at risk under 70%.</p>
     ${sim.points.length === 2 && html`<p class="warn">This race has no aid stations yet. <button type="button" class="link" data-do="pick" data-path="ui.tab" data-value="course">Add them under Course</button>.</p>`}
-  </section>`;
+  </section>
+  ${m.climbs.length > 0 && html`<section><h2>Long climbs</h2>
+    <p class="soft">Compare the metres up per hour with what you climb in training. If they look wrong, correct your uphill pace under My pace.</p>
+    <div class="scroll"><table class="climbs"><thead><tr><th>Where</th><th>Climb</th><th class="wide">Average</th><th class="wide">You start it</th><th>It takes</th><th>Up per hour</th></tr></thead><tbody>${m.climbs.map((c) => html`<tr>
+      <th scope="row">km ${km(c.from)} to ${km(c.to)}</th><td>${Math.round(c.gain)} m</td><td class="wide">${c.grade.toFixed(0)}%</td><td class="wide">${m.when(c.start)}</td><td><b>${span(c.time)}</b></td><td>${round(c.gain / (c.time / 3600), 10)} m</td></tr>`)}</tbody></table></div></section>`}`;
 }
 
 export function course(m) {
@@ -234,18 +239,29 @@ export function cards(m) {
         ${s && html`<ul>${water.has(i) && html`<li>Fill ${fill(i)} of water</li>`}${contents(m, s).map((x) => html`<li>${x.text}</li>`)}</ul>`}</div>`;
   });
 
-  return html`<section class="screen"><div class="bar"><h2>Cards to print</h2>${segments('ui.card', [['runner', 'Runner'], ['crew', 'Crew'], ['both', 'Both']], m.ui.card)}
+  return html`<section class="screen"><div class="bar"><h2>Cards to print</h2>${segments('ui.card', [['runner', 'Runner'], ['crew', 'Crew'], ['both', 'Both'], ['tags', 'Bag labels']], m.ui.card)}
       ${segments('ui.times', [['clock', 'Clock time'], ['race', 'Race time']], m.ui.times)}${tick('ui.profile', m.ui.profile, 'Race profile')}<button type="button" class="primary" data-do="print">Print or save as PDF</button></div>
     <div class="field wide-field"><label for="f-race.note">Note on the cards</label>${field('race.note', 'text', race.note, html`placeholder="Crew phone, bib number, car park" maxlength="200"`)}</div>
     <p class="soft">The runner card is 10.5 cm wide, to fold into a pocket or a phone case. Print at 100%. Everything reads in black and white.</p>
-    <div class="row"><button type="button" data-do="send-crew">Send the plan to my crew</button><button type="button" data-do="watch-gpx">GPX for my watch</button></div>
-    <p class="soft">The crew get a text message. The GPX has your aid stations as waypoints, each named with its likely time.</p></section>
+    <div class="row"><button type="button" data-do="crew-link">Link for my crew</button><button type="button" data-do="send-crew">Send as a message</button>${!course.rough && html`<button type="button" data-do="watch-gpx">GPX for my watch</button>`}</div>
+    <p class="soft">The link opens this whole plan on their phone, where they can note when you come in and see the new times. It holds your aid stations, notes, fuel and pace, but no recorded runs, and nothing is sent back to you. The message is only text. ${!course.rough && 'The GPX has your aid stations as waypoints, each named with its likely time.'}</p></section>
   <div class="paper ${m.ui.card}">
     <article class="card runner">${top('Runner')}${picture(366, 'stripes-runner')}${runner}
       <p class="foot">Under each time: from a good day to a bad day. Finish ${m.when(end.likely)}.</p>${race.note && html`<p class="note">${race.note}</p>`}</article>
     <article class="card crew">${top('Crew')}${picture(660, 'stripes-crew')}
       ${crew.length ? html`${meet}<p class="foot">“Be there by” is 15 minutes before a very good day. One race in ten comes in after “Latest”.</p>` : html`<p>No aid station has crew. Tick “Crew” on one under Course.</p>`}
-      ${race.note && html`<p class="note">${race.note}</p>`}</article></div>`;
+      ${race.note && html`<p class="note">${race.note}</p>`}</article>
+    <div class="labels">${labels(m)}</div></div>`;
+}
+
+/** One label for each drop bag, to tape on the bag and to pack by. */
+function labels(m) {
+  const mine = m.plan.supplies.filter((s) => s.point > 0 && m.places[s.point].bag);
+  if (!mine.length) return html`<article class="card"><p class="facts">No aid station has a drop bag. Tick “Drop bag” on one under Course.</p></article>`;
+  return mine.map((s) => html`<article class="card label"><header><h3>${m.names[s.point]}</h3><span>Drop bag, km ${km(m.sim.points[s.point].at)}</span></header>
+    <p class="facts">${m.race.name}, ${m.dateText}. Likely in at ${m.when(m.sim.points[s.point].likely, 'clock')}.</p>
+    <dl><div class="write"><dt>Name</dt><dd></dd></div><div class="write"><dt>Bib</dt><dd></dd></div></dl>
+    <ul>${contents(m, s).map((x) => html`<li>${x.text}</li>`)}</ul>${m.race.note && html`<p class="note">${m.race.note}</p>`}</article>`);
 }
 
 export function races(all, current, armed) {
@@ -263,14 +279,20 @@ export function raceDay(m) {
   const end = live.points[last], late = Math.round((end.likely - sim.points[last].likely) / 60), when = (t) => m.when(t, 'clock');
   const gap = (t, planned) => { const d = Math.round((t - planned) / 60); return d ? `${span(Math.abs(d) * 60)} ${d > 0 ? 'behind' : 'ahead of'} plan` : 'on plan'; };
   const mixed = real.filter((t) => t !== null).some((t, i, all) => i && t <= all[i - 1]);
-  const s = plan.sections[at], leg = plan.legs.find((l) => l.from === at), ahead = live.sections[at];
+  const s = m.livePlan.sections[at], leg = m.livePlan.legs.find((l) => l.from === at), ahead = live.sections[at], who = m.guest ? 'Runner is at' : 'I am at';
+  // What is in the bags was packed for the plan. Until the next bag, is it enough for the race as it goes?
+  const until = plan.supplies.find((x) => x.point > at)?.point ?? last, sum = (p, key) => p.sections.slice(at, until).reduce((t, x) => t + x[key], 0);
+  const carbs = sum(m.livePlan, 'carbs') - sum(plan, 'carbs'), dark = (x) => x.sections.slice(at, until).some((y) => y.mayBeDark);
   return html`<section>
     ${mixed && html`<p class="warn">These times are not in order. Check them below.</p>`}
     ${at === last ? html`<h2>Finished in ${span(real[last])}</h2><p>${gap(real[last], sim.points[last].likely)}. Well run.</p>` : html`
     <div class="now"><div><p class="soft">Next, in ${km(ahead.distance)} km with ${Math.round(ahead.up)} m up and ${Math.round(ahead.down)} m down</p><h2>${names[next]}</h2>
         <p class="eta">${when(live.points[next].likely)}</p><p>Between ${when(live.points[next].best)} and ${when(live.points[next].worst)}.</p>${m.limits[next] && html`<p>Cut-off: ${cutoff(m, next, live.points[next])}</p>`}</div>
       <div><p class="soft">Take from ${names[at]}</p><p>${things(s.items) || 'No food'}${leg ? `, and fill ${litres(Math.min(leg.water, m.fuel.flasks))}` : ', no water here'}</p>
-        <button type="button" class="primary" data-do="here-now" data-id="${m.places[next].id}">I am at ${names[next]} now</button></div></div>
+        ${ahead.dark > 600 && html`<p>Dark for ${span(ahead.dark)} of it.</p>`}
+        <button type="button" class="primary" data-do="here-now" data-id="${m.places[next].id}">${who} ${names[next]} now</button></div></div>
+    ${at > 0 && carbs >= 25 && html`<p class="warn">Until ${names[until]} you need about ${round(carbs, 5)} g more carbs than was packed. Take extra at ${names[at]}.</p>`}
+    ${at > 0 && dark(live) && !dark(sim) && html`<p class="warn">It can get dark before ${names[until]}, which was not in the plan. Take a headlamp.</p>`}
     <p>Finish: <b>${when(end.likely)}</b>, between ${when(end.best)} and ${when(end.worst)}. ${at ? `${late ? `${span(Math.abs(late) * 60)} ${late > 0 ? 'later' : 'earlier'} than planned` : 'As planned'}.` : 'This is the plan until you log your first aid station.'}</p>
     ${at > 0 && m.liveGoal && html`<p>${m.liveGoal.reached ? `To still make ${span(m.race.goal)}, run ${Math.abs(m.liveGoal.push * 100).toFixed(0)}% ${m.liveGoal.push < 0 ? 'faster' : 'slower'} than your own pace from here.` : `${span(m.race.goal)} is out of reach now.`}</p>`}`}</section>
   <section><h2>Every aid station</h2><div class="scroll"><table class="log"><thead><tr><th>Aid station</th><th class="wide">Plan</th><th>Came in at</th><th>Now likely</th><th class="wide">Cut-off</th></tr></thead><tbody>
@@ -278,6 +300,6 @@ export function raceDay(m) {
       <td class="wide">${when(sim.points[i].likely)}</td><td><input type="time" id="log-${place.id}" data-set="race.log.${place.id}" data-as="arrival" data-near="${Math.round(p.likely)}" value="${t === null ? '' : m.clock(t)}" aria-label="Came in at ${names[i]}"></td>
       <td>${t !== null ? gap(t, sim.points[i].likely) : i < at ? html`<span class="soft">Not noted</span>` : html`<b>${when(p.likely)}</b><small>${when(p.best)} to ${when(p.worst)}</small>`}</td>
       <td class="wide">${t !== null && m.limits[i] ? (t <= m.limits[i] ? 'Made it' : 'Missed') : i < at ? '' : cutoff(m, i, p)}</td></tr>`; })}</tbody></table></div>
-    <p class="soft">Each time you note moves the ones after it: the longer you have run, the more your pace so far counts. Your cards, fuel and bags stay as planned. Everything is kept on this device and works without a signal.</p>
+    <p class="soft">Each time you note moves the ones after it: the longer you have run, the more your pace so far counts. What to take follows the new times; your cards and bags stay as planned. Everything is kept on this device and works without a signal.</p>
     ${at > 0 && html`<div class="row"><button type="button" data-do="clear-log">Clear all times</button></div>`}</section>`;
 }

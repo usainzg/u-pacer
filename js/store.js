@@ -49,8 +49,10 @@ const cleanActual = (a) => {
 export function clean(saved, zone) {
   const base = fresh(zone);
   const points = list(saved?.race?.points).filter((p) => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))
-    .map(([x, y, z]) => [x, y, Number.isFinite(z) ? z : null]);
+    .map(([x, y, z, d]) => [x, y, Number.isFinite(z) ? z : null, d]);
   if (points.length < 2) return null;
+  // Only plans from a link know the distance at each point. See measure().
+  if (!points.every((p, i) => Number.isFinite(p[3]) && (i ? p[3] > points[i - 1][3] : p[3] === 0))) for (const p of points) p.length = 3;
   const { race: r, runner = {}, fuel = {}, ui = {} } = saved;
   let known = zone;
   try { new Intl.DateTimeFormat('en', { timeZone: r.zone }); known = r.zone ?? zone; } catch { /* a zone this browser does not know */ }
@@ -98,6 +100,21 @@ export function clean(saved, zone) {
 
 export function load(zone) {
   try { return clean(JSON.parse(localStorage.getItem(KEY)), zone) ?? fresh(zone); } catch { return fresh(zone); }
+}
+const GUESTS = `${KEY}-shared`, MOST = 6; // plans from links are kept apart from your own, the last few of them
+const guestKey = (link) => { let h = 2166136261; for (const c of link) h = Math.imul(h ^ c.charCodeAt(0), 16777619); return `${GUESTS}-${(h >>> 0).toString(36)}`; };
+/** What this device kept of a plan from a link, with the times noted since. Null the first time. */
+export function loadGuest(link, zone) {
+  try { return clean(JSON.parse(localStorage.getItem(guestKey(link))), zone); } catch { return null; }
+}
+export function saveGuest(state, link) {
+  try {
+    const key = guestKey(link), all = [...list(JSON.parse(localStorage.getItem(GUESTS))).filter((k) => k !== key), key];
+    for (const old of all.splice(0, all.length - MOST)) localStorage.removeItem(old);
+    localStorage.setItem(GUESTS, JSON.stringify(all));
+    localStorage.setItem(key, JSON.stringify(state));
+    return true;
+  } catch { return false; }
 }
 /** False when the browser has no room or does not allow it. */
 export function save(state) {
