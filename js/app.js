@@ -1,0 +1,316 @@
+// Holds the plan, works everything out again after each change, and answers clicks, typing and files.
+import { descents, guessRough, measure, metres, passes } from './course.js';
+import { clock, km, longDate, moment, pace, parsePace, parseSpan, span, weekday } from './format.js';
+import { planFuel } from './fuel.js';
+import { readRace } from './gpx.js';
+import { estimate, learn, paceAt, piecesOf } from './pace.js';
+import { readRecording } from './recording.js';
+import { simulate } from './simulate.js';
+import { clean, load, newId, newStation, save } from './store.js';
+import { curveScale, profileBox } from './ui/charts.js';
+import { html, show } from './ui/dom.js';
+import * as views from './ui/views.js';
+
+const $ = (id) => document.getElementById(id);
+const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
+let state = load(HERE), model = null, width = 0;
+const zones = [...new Set([HERE, state.race.zone, ...(Intl.supportedValuesOf?.('timeZone') ?? []), 'UTC'])].map((z) => [z, z.replaceAll('_', ' ')]);
+
+// ---- Work everything out ----
+let measured = { points: null };
+function work() {
+  const { race, runner, fuel, ui, packed } = state;
+  if (measured.points !== race.points) {
+    const course = measure(race.points);
+    measured = { points: race.points, course, slopes: descents(course) };
+  }
+  const { course } = measured, end = course.distance;
+  for (const s of race.stations) s.km = Math.max(0.05, Math.min(end / 1000 - 0.05, s.km));
+  race.stations.sort((a, b) => a.km - b.km);
+  const slopes = measured.slopes.map((s) => ({ ...s, level: race.levels[s.id] ?? guessRough(s.grade) }));
+  const start = moment(race.date, race.time, race.zone), [h, min] = race.time.split(':').map(Number);
+  const stops = race.stations.map((s) => ({ at: s.km * 1000, stop: s.stop * 60, cutoff: s.cutoff }));
+  const sim = simulate(course, slopes, stops, runner, start, h * 60 + min, race.finishCutoff);
+  const places = [
+    { id: 'start', water: true, bag: false, crew: false, eat: 0, extras: race.startExtras }, ...race.stations,
+    { id: 'finish', water: false, bag: false, crew: race.finishCrew, eat: 0, stop: 0, extras: [] },
+  ];
+  const atClock = (t) => clock(start + t * 1000, race.zone), firstDay = weekday(start, race.zone);
+  model = {
+    race, runner, fuel, ui, packed, course, slopes, sim, places,
+    names: ['Start', ...race.stations.map((s) => s.name || 'Aid station'), 'Finish'],
+    limits: [null, ...race.stations.map((s) => s.cutoff), race.finishCutoff],
+    plan: planFuel(sim.sections, places, fuel), startMinute: h * 60 + min, clock: atClock, dateText: longDate(start, race.zone),
+    /** A moment of the race as the runner chose to see it. Later days get their name. */
+    when: (t, how = ui.times) => {
+      if (how === 'race') return span(t);
+      const day = weekday(start + t * 1000, race.zone);
+      return `${day === firstDay && t < 86400 ? '' : `${day} `}${atClock(t)}`;
+    },
+  };
+}
+
+function draw() {
+  width = Math.floor($('head').clientWidth);
+  show($('head'), views.head(model, width, zones));
+  show($('tabs'), html`${views.tabs(model)}`);
+  const { tab } = model.ui, view = { splits: views.splits, course: views.course, pace: views.myPace, fuel: views.fuel, bags: views.bags }[tab];
+  if ($('view').dataset.tab !== tab) { $('view').replaceChildren(); $('view').dataset.tab = tab; }
+  show($('view'), view ? view(model, width) : html``);
+  $('view').hidden = tab === 'cards';
+  // The cards are always on the page, so that Ctrl+P prints them from any tab.
+  $('cards').classList.toggle('shown', tab === 'cards');
+  show($('cards'), views.cards(model));
+  $('view').setAttribute('aria-labelledby', `tab-${tab}`);
+  $('undo').disabled = !past.length;
+  document.title = `${model.race.name || 'Race'} · u-pacer`;
+}
+
+const past = [];
+/** What Undo needs. The line of the race is kept as it is, because it is long and never edited. */
+const picture = () => ({ points: state.race.points, text: JSON.stringify({ ...state, ui: null, race: { ...state.race, points: null } }) });
+let full = false;
+function change(edit, { undo = true } = {}) {
+  const before = undo ? picture() : null;
+  edit();
+  if (before && before.text !== picture().text) { past.push(before); if (past.length > 40) past.shift(); }
+  work(); draw();
+  const kept = save(state);
+  if (!kept && !full) say('This browser has no room to remember the plan. Use Save plan to keep it as a file.', true);
+  full = !kept;
+}
+function undo() {
+  const last = past.pop();
+  if (!last) return;
+  const old = JSON.parse(last.text);
+  state = { ...old, ui: state.ui, race: { ...old.race, points: last.points } };
+  work(); draw(); save(state);
+}
+function say(text, bad = false) {
+  $('notice').hidden = !text;
+  $('notice').classList.toggle('bad', bad);
+  $('notice-text').textContent = text;
+}
+
+// ---- Typing ----
+const READ = {
+  text: (v) => v.trim(), bool: (_, el) => el.checked, whole: (v) => Number(v), date: (v) => v || undefined, time: (v) => v || undefined,
+  span: (v) => (v.trim() ? parseSpan(v) || undefined : null), pace: (v) => parsePace(v) ?? undefined,
+  number: (v, el) => {
+    const n = v.trim() === '' ? NaN : Number(v);
+    return Number.isFinite(n) ? Math.max(Number(el.min), Math.min(Number(el.max), n)) : undefined;
+  },
+};
+function setPath(path, value) {
+  const keys = path.split('.'), last = keys.pop();
+  keys.reduce((o, k) => o[k], state)[last] = value;
+}
+document.addEventListener('change', (e) => {
+  const el = e.target;
+  if (el.type === 'file') { openFiles(el.id, [...el.files]); el.value = ''; return; }
+  if (el.dataset.pack) {
+    change(() => { if (el.checked) state.packed[el.dataset.pack] = true; else delete state.packed[el.dataset.pack]; });
+    return;
+  }
+  const { set: path, as } = el.dataset;
+  if (!path) return;
+  const value = READ[as](el.value, el);
+  // Not a value this field can hold: put the old one back.
+  if (value === undefined) { say('That value was not understood, so the old one is back. Times are written 6:30.', true); draw(); return; }
+  say('');
+  change(() => {
+    setPath(path, value);
+    if (/^runner\.runs\.\d+\.on$/.test(path)) relearn();
+    if (path === 'race.name') state.race.sample = false;
+  });
+});
+
+function relearn() {
+  const { runner } = state, found = learn(runner.runs.filter((r) => r.on).map((r) => r.pieces));
+  runner.metres = found?.metres ?? null;
+  runner.learnedFade = found !== null && found.fade !== null;
+  if (!found) return false;
+  runner.curve = found.curve;
+  if (found.fade !== null) runner.fade = Math.round(found.fade * 1000) / 10;
+  return true;
+}
+
+// ---- Clicks ----
+const DO = {
+  choose: ({ input }) => $(input).click(),
+  undo,
+  hush: () => say(''),
+  print: () => window.print(),
+  pick: ({ path, value }) => change(() => setPath(path, value), { undo: false }),
+  'add-station': () => {
+    // In the middle of the longest gap, where it is easiest to find.
+    const ends = [0, ...state.race.stations.map((s) => s.km), model.course.distance / 1000];
+    const gap = ends.slice(1).map((v, i) => [v - ends[i], (v + ends[i]) / 2]).sort((a, b) => b[0] - a[0])[0];
+    const made = newStation({ km: Math.round(gap[1] * 10) / 10, name: `Aid station ${state.race.stations.length + 1}` });
+    change(() => { state.race.stations.push(made); });
+    $(`f-race.stations.${state.race.stations.indexOf(made)}.name`)?.select();
+  },
+  'remove-station': ({ i }) => change(() => state.race.stations.splice(i, 1)),
+  'paste-stations': () => {
+    const rows = $('paste').value.split('\n').flatMap((text) => {
+      const m = text.match(/(?:km\s*)?(\d+(?:[.,]\d+)?)\s*(?:km\b)?/i);
+      if (!m) return [];
+      const at = Number(m[1].replace(',', '.')), name = text.replace(m[0], ' ').replace(/^[\s:;,\-–|]+|[\s:;,\-–|]+$/g, '').slice(0, 60);
+      return at > 0 && at * 1000 < model.course.distance ? [newStation({ km: at, name: name || `Aid station at km ${m[1]}` })] : [];
+    });
+    if (!rows.length) { say('No line had a kilometre inside the race. Write one per line, such as “16.2 Larch hut”.', true); return; }
+    change(() => { state.race.stations = rows; });
+    say(`${rows.length} aid stations added. Set their stops, cut-offs and drop bags.`);
+  },
+  estimate: () => {
+    change(() => { state.runner.curve = estimate(state.runner.curve[4]); state.runner.metres = null; });
+    say(`All paces now follow from ${pace(state.runner.curve[4])} on the flat.`);
+  },
+  'remove-run': ({ i }) => change(() => { state.runner.runs.splice(i, 1); relearn(); }),
+  'add-product': () => change(() => state.fuel.products.push({ id: newId(), name: 'New product', kind: 'gel', carbs: 25, sodium: 0, ml: 500, share: 20 })),
+  'remove-product': ({ i }) => change(() => state.fuel.products.splice(i, 1)),
+  'remove-extra': ({ point, i }) => change(() => model.places[point].extras.splice(i, 1)),
+  'save-plan': () => {
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ app: 'u-pacer', ...state })], { type: 'application/json' }));
+    const a = Object.assign(document.createElement('a'), { href: url, download: `${state.race.name.replace(/[^\p{L}\p{N}]+/gu, '-') || 'race'}.u-pacer.json` });
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
+};
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('[data-do]');
+  if (b) DO[b.dataset.do]({ ...b.dataset });
+});
+document.addEventListener('submit', (e) => {
+  e.preventDefault();
+  const { add } = e.target.dataset, input = e.target.elements.thing, text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  change(() => model.places[add].extras.push(text));
+});
+$('tabs').addEventListener('keydown', (e) => {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!step) return;
+  const all = [...$('tabs').children], next = all[(all.indexOf(document.activeElement) + step + all.length) % all.length];
+  next.click(); next.focus();
+});
+
+// ---- Files ----
+async function openRace(file) {
+  const found = readRace(await file.text(), file.name), course = measure(found.points);
+  if (course.distance < 500) throw new Error('The line in this file is shorter than 500 m.');
+  let twice = 0;
+  const stations = found.places.flatMap((place, k) => {
+    const at = passes(course, place).filter((d) => d > 300 && d < course.distance - 300);
+    if (at.length > 1) twice++;
+    const name = place.name || `Aid station ${k + 1}`;
+    return at.map((d, i) => newStation({ km: Math.round(d / 10) / 100, name: i ? `${name} (${i + 1})` : name }));
+  });
+  change(() => {
+    state.race = {
+      ...state.race, name: found.name || 'Race', sample: false, points: found.points, stations,
+      finishCutoff: null, finishCrew: false, startExtras: [], levels: {}, note: '',
+    };
+    state.packed = {};
+    state.ui.tab = 'course';
+  });
+  const far = Math.abs(found.points[0][0] / 15 - (moment(state.race.date, '12:00', 'UTC') - moment(state.race.date, '12:00', state.race.zone)) / 3600000) > 3.5;
+  say([
+    stations.length ? `Opened with ${stations.length} aid station${stations.length > 1 ? 's' : ''} from the file.` : 'Opened. The file marks no aid stations, so add them below.',
+    twice ? 'The race passes some of them more than once: remove any that do not count.' : '',
+    far ? 'The race looks far from the time zone above: check it.' : 'Check the start date and time.',
+  ].filter(Boolean).join(' '));
+}
+async function openRuns(files) {
+  const added = [], failed = [];
+  for (const file of files) {
+    try {
+      const run = readRecording(await file.arrayBuffer(), file.name), pieces = piecesOf(run);
+      if (!pieces.length) throw new Error('It has no elevation, or is too short.');
+      if (state.runner.runs.some((r) => r.id === run.id) || added.some((r) => r.id === run.id)) throw new Error('It is already in the list.');
+      const length = run.points.reduce((t, p, i, all) => t + (i ? metres([all[i - 1][1], all[i - 1][2]], [p[1], p[2]]) : 0), 0);
+      const day = new Date(run.start).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' });
+      added.push({ id: run.id, name: `${file.name.replace(/\.[^.]+$/, '').slice(0, 40)}, ${day}`, km: length / 1000, hours: pieces.at(-1)[2], on: true, pieces });
+    } catch (err) { failed.push(`${file.name}: ${err.message}`); }
+  }
+  let learned = false;
+  if (added.length) change(() => { state.runner.runs.push(...added); learned = relearn(); });
+  say([
+    added.length && learned ? `Your pace now comes from ${state.runner.runs.filter((r) => r.on).length} runs.` : '',
+    added.length && !learned ? 'Not enough yet: the runs need 3 km on the move between them.' : '', ...failed,
+  ].filter(Boolean).join(' '), failed.length > 0 || !learned);
+}
+async function openPlan(file) {
+  let saved = null;
+  try { saved = clean(JSON.parse(await file.text()), HERE); } catch { /* said below */ }
+  if (!saved) throw new Error('This is not a plan saved from u-pacer.');
+  change(() => { state = saved; });
+  say(`Opened the plan for ${state.race.name}.`);
+}
+async function openFiles(kind, files) {
+  if (!files.length) return;
+  try {
+    if (kind === 'runs-file') await openRuns(files);
+    else if (kind === 'plan-file' || /\.json$/i.test(files[0].name)) await openPlan(files[0]);
+    else await openRace(files[0]);
+  } catch (err) { say(`${files[0].name}: ${err.message}`, true); }
+}
+document.addEventListener('dragover', (e) => e.preventDefault());
+document.addEventListener('drop', (e) => {
+  e.preventDefault();
+  openFiles(state.ui.tab === 'pace' ? 'runs-file' : 'race-file', [...e.dataTransfer.files]);
+});
+
+// ---- Reading the charts ----
+const tip = $('tip');
+function point(svg, x, y, lines) {
+  const cross = svg.querySelector('.cross'), box = svg.getBoundingClientRect();
+  cross.setAttribute('visibility', 'visible');
+  cross.firstElementChild.setAttribute('x1', x); cross.firstElementChild.setAttribute('x2', x);
+  cross.lastElementChild.setAttribute('cx', x); cross.lastElementChild.setAttribute('cy', y);
+  tip.replaceChildren(...lines.map((text, i) => Object.assign(document.createElement(i ? 'span' : 'b'), { textContent: text })));
+  tip.hidden = false;
+  const at = box.left + x, w = tip.offsetWidth;
+  tip.style.left = `${Math.max(8, Math.min(innerWidth - w - 8, at + (at + w + 24 > innerWidth ? -w - 14 : 14)))}px`;
+  tip.style.top = `${Math.max(8, box.top + 34)}px`;
+}
+const spot = { profile: 0, curve: 0 };
+const READOUT = {
+  profile(svg, d) {
+    const { course, sim } = model, box = profileBox(width), low = Math.min(...course.ele), range = Math.max(100, Math.max(...course.ele) - low);
+    const at = Math.max(0, Math.min(course.distance, d)), i = Math.min(course.count - 1, Math.floor(at / course.step)), t = sim.clockAt(at);
+    spot.profile = at;
+    const y = box.top + box.plot - ((course.eleAt(at) - low + range * 0.12) / (range * 1.24)) * box.plot;
+    const slope = model.slopes.find((s) => s.level && s.from <= at && s.to >= at);
+    point(svg, box.left + (at / course.distance) * box.inner, y, [
+      `${model.when(t, 'clock')}, after ${span(t)}`, `km ${km(at)}, ${Math.round(course.eleAt(at))} m`,
+      `Gradient ${course.grade[i].toFixed(0).replace('-', '−')}%${slope ? ', rough descent' : ''}${sim.darkAt(t) > 0.5 ? ', dark' : ''}`,
+    ]);
+  },
+  curve(svg, g) {
+    const at = Math.max(-30, Math.min(30, Math.round(g))), { x, y } = curveScale(model, width), s = paceAt(state.runner.curve, at);
+    spot.curve = at;
+    const up = Math.abs(Math.round((at * 36000) / s));
+    point(svg, x(at), y(s), [`${pace(s)} /km`, `At ${at > 0 ? '+' : at < 0 ? '−' : ''}${Math.abs(at)}%`, ...(at ? [`${up} m ${at > 0 ? 'up' : 'down'} per hour`] : [])]);
+  },
+};
+const hide = () => { tip.hidden = true; for (const c of document.querySelectorAll('.cross')) c.setAttribute('visibility', 'hidden'); };
+document.addEventListener('pointermove', (e) => {
+  const svg = e.target.closest?.('#profile, #curve');
+  if (!svg) { if (!tip.hidden && !document.activeElement.matches('#profile, #curve')) hide(); return; }
+  const x = e.clientX - svg.getBoundingClientRect().left;
+  if (svg.id === 'profile') { const box = profileBox(width); READOUT.profile(svg, ((x - box.left) / box.inner) * model.course.distance); }
+  else READOUT.curve(svg, curveScale(model, width).g(x));
+});
+document.addEventListener('keydown', (e) => {
+  const svg = e.target.closest?.('#profile, #curve'), way = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+  if (!svg || !way) return;
+  e.preventDefault();
+  READOUT[svg.id](svg, spot[svg.id] + way * (svg.id === 'curve' ? 1 : model.course.distance / 100));
+});
+document.addEventListener('focusout', (e) => { if (e.target.matches?.('#profile, #curve')) hide(); });
+document.addEventListener('scroll', hide, { passive: true });
+const resized = new ResizeObserver(() => { if (Math.floor($('head').clientWidth) !== width) draw(); });
+
+work(); draw();
+resized.observe($('head'));

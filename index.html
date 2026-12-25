@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>u-pacer</title>
+<meta name="description" content="Race splits from your own pace, and the fuel and drop bags to go with them.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M2 27 12 8l6 10 4-6 8 15z' fill='%23c2006b'/><circle cx='24' cy='7' r='4' fill='%233b3d86'/></svg>">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<header id="top">
+  <h1>u-pacer</h1>
+  <button type="button" class="primary" data-do="choose" data-input="race-file">Open race GPX</button>
+  <button type="button" id="undo" data-do="undo" disabled>Undo</button>
+  <button type="button" data-do="save-plan">Save plan</button>
+  <button type="button" data-do="choose" data-input="plan-file">Open plan</button>
+  <input type="file" id="race-file" accept=".gpx" hidden>
+  <input type="file" id="runs-file" accept=".fit,.gpx,.tcx" multiple hidden>
+  <input type="file" id="plan-file" accept=".json" hidden>
+</header>
+<div id="notice" role="status" hidden><span id="notice-text"></span><button type="button" class="quiet" data-do="hush">Close</button></div>
+<main>
+  <div id="head"></div>
+  <div id="tabs" role="tablist" aria-label="Parts of the plan"></div>
+  <div id="view" role="tabpanel"></div>
+  <div id="cards"></div>
+</main>
+<div id="tip" hidden></div>
+<noscript>u-pacer needs JavaScript.</noscript>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

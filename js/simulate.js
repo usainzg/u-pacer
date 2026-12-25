@@ -1,0 +1,120 @@
+// Runs the race: once as expected, and many times with things going better or worse.
+import { ROUGH, between } from './course.js';
+import { paceAt, tired } from './pace.js';
+import { darkness, sunHeight } from './sun.js';
+
+const TIMES = 500; // races run for the best and worst times
+export const BEST = 0.1, WORST = 0.9; // 1 race in 10 is faster than "best", 1 in 10 slower than "worst"
+const SLOT = 300; // seconds between looks at the sun
+const LONGEST = 200 * 3600;
+
+/** Always the same random numbers, so the times change only when the plan does. */
+function dice(seed) {
+  const next = () => {
+    seed = (seed + 0x6d2b79f5) | 0;
+    let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+  return () => Math.sqrt(-2 * Math.log(1 - next())) * Math.cos(2 * Math.PI * next());
+}
+
+const pick = (sorted, share) => {
+  const x = share * (sorted.length - 1), i = Math.floor(x);
+  return sorted[i] + ((sorted[i + 1] ?? sorted[i]) - sorted[i]) * (x - i);
+};
+
+/**
+ * course: from measure(). slopes: descents with { from, to, level }. start: UTC ms.
+ * stops: [{ at, stop, cutoff }] in order, with `at` in metres and the rest in seconds.
+ * startMinute: clock time of the start, in minutes. limit: cut-off at the finish, in seconds, or null.
+ * runner: { curve, effort %, fade % per hour, nightFlat %, nightDown %, swing % }.
+ *
+ * Gives { points, sections, clockAt, darkAt }. points[0] is the start and the last is the finish, each with
+ * { at, best, likely, worst, leave, chance }: seconds since the start, `leave` after the likely stop, and
+ * `chance` the share of races inside the cut-off. sections[i] runs from points[i] to points[i + 1], with
+ * { distance, up, down, best, likely, worst, dark, mayBeDark, heat }, in seconds on the move.
+ */
+export function simulate(course, slopes, stops, runner, start, startMinute = 0, limit = null) {
+  const { count, step, grade } = course;
+  const plain = new Float64Array(count), rough = new Float64Array(count), night = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
+    plain[i] = (step / 1000) * paceAt(runner.curve, grade[i]) * (1 + runner.effort / 100);
+    // Dark matters most downhill, and half as much on climbs, where you walk anyway.
+    night[i] = (grade[i] < -3 ? runner.nightDown : grade[i] > 8 ? runner.nightFlat / 2 : runner.nightFlat) / 100;
+  }
+  for (const s of slopes) {
+    for (let i = Math.floor(s.from / step); i < Math.min(count, s.to / step); i++) if (grade[i] < -3) rough[i] = ROUGH[s.level].slow;
+  }
+  const middle = course.points[course.points.length >> 1], sky = [];
+  const darkAt = (t) => {
+    const k = Math.min(LONGEST / SLOT, Math.max(0, Math.round(t / SLOT)));
+    return (sky[k] ??= darkness(sunHeight(start + k * SLOT * 1000, middle[0], middle[1])));
+  };
+  const places = [...stops, { at: course.distance, stop: 0, cutoff: limit }];
+
+  const race = (luck, clocks) => {
+    const arrive = [], fade = (runner.fade / 100) * luck.fade;
+    let t = 0, moving = 0, next = 0;
+    if (clocks) clocks[0] = 0;
+    for (let i = 0; i < count; i++) {
+      const dt = plain[i] * luck.pace * luck.section[next] * tired(fade, moving / 3600)
+        * (1 + rough[i] * luck.rough) * (1 + night[i] * luck.night * darkAt(t));
+      const end = (i + 1) * step;
+      let paused = 0;
+      while (next < places.length - 1 && places[next].at <= end) {
+        arrive.push(t + paused + dt * Math.max(0, (places[next].at - i * step) / step));
+        paused += places[next].stop * luck.stop;
+        next++;
+      }
+      t += dt + paused; moving += dt;
+      if (clocks) clocks[i + 1] = t;
+    }
+    arrive.push(t);
+    return arrive;
+  };
+  const even = { pace: 1, fade: 1, rough: 1, night: 1, stop: 1, section: places.map(() => 1) };
+  const clocks = new Float64Array(count + 1), likely = race(even, clocks);
+
+  const roll = dice(20260), swing = runner.swing / 100;
+  const arrivals = places.map(() => []), lengths = places.map(() => []);
+  for (let n = 0; n < TIMES; n++) {
+    const about = (spread) => Math.exp(roll() * spread);
+    const luck = {
+      pace: about(swing), fade: about(0.45), rough: about(0.35), night: about(0.35), stop: about(0.35),
+      section: places.map(() => about(0.03)),
+    };
+    const arrive = race(luck);
+    arrive.forEach((t, i) => {
+      arrivals[i].push(t);
+      lengths[i].push(t - (i ? arrive[i - 1] + places[i - 1].stop * luck.stop : 0));
+    });
+  }
+  const range = (all, middleValue) => {
+    const sorted = [...all].sort((a, b) => a - b);
+    return { best: Math.min(middleValue, pick(sorted, BEST)), likely: middleValue, worst: Math.max(middleValue, pick(sorted, WORST)) };
+  };
+  const points = [{ at: 0, best: 0, likely: 0, worst: 0, leave: 0, chance: null }];
+  places.forEach((p, i) => points.push({
+    at: p.at, ...range(arrivals[i], likely[i]), leave: likely[i] + p.stop,
+    chance: p.cutoff ? arrivals[i].filter((t) => t <= p.cutoff).length / TIMES : null,
+  }));
+  const sections = places.map((p, i) => {
+    const a = points[i], b = points[i + 1], every = 60;
+    let dark = 0, hot = 0, all = 0, mayBeDark = false;
+    for (let t = a.leave; t < b.likely; t += every) {
+      const hour = ((startMinute + t / 60) % 1440) / 60;
+      all++; dark += darkAt(t) > 0.5 ? 1 : 0; hot += hour >= 12 && hour < 18 ? 1 : 0;
+    }
+    for (let t = a.best + a.leave - a.likely; t <= b.worst; t += SLOT) if (darkAt(t) > 0.5) { mayBeDark = true; break; }
+    return {
+      distance: b.at - a.at, ...between(course, a.at, b.at), ...range(lengths[i], b.likely - a.leave),
+      dark: all ? (dark / all) * (b.likely - a.leave) : 0, mayBeDark, heat: all ? hot / all : 0,
+    };
+  });
+  const clockAt = (d) => {
+    const x = Math.max(0, Math.min(count, d / step)), i = Math.min(count - 1, Math.floor(x));
+    return clocks[i] + (clocks[i + 1] - clocks[i]) * (x - i);
+  };
+  return { points, sections, clockAt, darkAt, sun: (t) => sunHeight(start + t * 1000, middle[0], middle[1]) };
+}
