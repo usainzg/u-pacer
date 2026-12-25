@@ -86,6 +86,42 @@ export function between(course, from, to) {
   return climb(Array.from({ length: n + 1 }, (_, i) => course.eleAt(from + ((to - from) * i) / n)));
 }
 
+/** Climbs by how steep they are: the least gradient of each level, in %. Level 0 is everything gentler, and downhill. */
+export const STEEP = [6, 12, 18];
+
+/** Cuts the course where the climbing gets steeper or gentler: [{ from, to, level }]. Parts are at least `least` metres long. */
+export function steepness(course, least = 200) {
+  const { count, step, distance } = course, parts = [];
+  for (let i = 0; i < count; i++) {
+    const mid = (i + 0.5) * step, a = Math.max(0, mid - 150), b = Math.min(distance, mid + 150);
+    const grade = ((course.eleAt(b) - course.eleAt(a)) / (b - a)) * 100, level = STEEP.filter((g) => grade >= g).length;
+    if (parts.at(-1)?.level === level) parts.at(-1).to = (i + 1) * step;
+    else parts.push({ from: i * step, to: (i + 1) * step, level });
+  }
+  const out = [];
+  for (const p of parts) {
+    const last = out.at(-1);
+    if (last && (p.level === last.level || p.to - p.from < least)) last.to = p.to;
+    else out.push(p);
+  }
+  return out;
+}
+
+/** The tops worth naming, highest first: [{ at, ele }]. Each stands out by an eighth of the height range, or 40 m. */
+export function summits(course) {
+  const { ele, step } = course, least = Math.max(40, (Math.max(...ele) - Math.min(...ele)) / 8), out = [];
+  let top = 0, low = 0, rising = true;
+  for (let i = 1; i < ele.length; i++) {
+    if (rising) {
+      if (ele[i] > ele[top]) top = i;
+      else if (ele[top] - ele[i] >= least) { if (top) out.push(top); rising = false; low = i; }
+    } else if (ele[i] < ele[low]) low = i;
+    else if (ele[i] - ele[low] >= least) { rising = true; top = i; }
+  }
+  if (rising && ele[top] - ele[low] >= least) out.push(top);
+  return out.map((i) => ({ at: i * step, ele: ele[i] })).sort((a, b) => b.ele - a.ele);
+}
+
 const RISE = 30; // a rise smaller than this does not end a descent
 const DROP = 100; // the least drop worth listing
 

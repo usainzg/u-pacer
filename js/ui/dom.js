@@ -15,7 +15,7 @@ function sync(from, to) {
   children(from, to);
   if (from.localName === 'input') {
     if (from.type === 'checkbox') from.checked = to.hasAttribute('checked');
-    else if (from.type !== 'file' && from.value !== to.value) from.value = to.value;
+    else if (from.dataset.set && from.value !== to.value) from.value = to.value;
   } else if (from.localName === 'select') {
     const i = [...to.options].findIndex((o) => o.hasAttribute('selected'));
     if (i >= 0) from.selectedIndex = i;

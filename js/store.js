@@ -25,7 +25,7 @@ export const newStation = (more = {}) => ({
 
 export function sampleRace(zone) {
   return {
-    name: 'Example ultra 82K', sample: true, points: samplePoints(), date: sampleDate(), time: '23:00', zone,
+    id: 'sample', name: 'Example ultra 82K', sample: true, goal: null, actual: null, points: samplePoints(), date: sampleDate(), time: '23:00', zone,
     stations: SAMPLE_STATIONS.map((s) => newStation(s)), finishCutoff: SAMPLE_FINISH, finishCrew: true,
     startExtras: [], levels: {}, note: '',
   };
@@ -33,12 +33,17 @@ export function sampleRace(zone) {
 
 export const fresh = (zone) => structuredClone({
   v: 1, race: sampleRace(zone), runner: RUNNER, fuel: FUEL, packed: {},
-  ui: { tab: 'splits', times: 'clock', card: 'both' },
+  ui: { tab: 'splits', times: 'clock', card: 'both', profile: true },
 });
 
 const num = (v, low, high, or) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(low, Math.min(high, v)) : or);
 const str = (v, or = '') => (typeof v === 'string' ? v.slice(0, 500) : or);
 const list = (v) => (Array.isArray(v) ? v : []);
+
+const cleanActual = (a) => {
+  const marks = list(a?.marks).filter((m) => Array.isArray(m) && m.length === 2 && m.every(Number.isFinite));
+  return marks.length > 1 ? { name: str(a.name, 'Recording'), marks } : null;
+};
 
 /** A saved plan made safe to use: anything missing or odd gets its starting value. Null when it is not a plan. */
 export function clean(saved, zone) {
@@ -53,6 +58,7 @@ export function clean(saved, zone) {
   return {
     v: 1,
     race: {
+      id: str(r.id) || newId(), goal: num(r.goal, 60, 720000, null), actual: cleanActual(r.actual),
       name: str(r.name, 'Race'), sample: r.sample === true, points, zone: known,
       date: /^\d{4}-\d\d-\d\d$/.test(r.date) ? r.date : base.race.date, time: /^\d\d:\d\d$/.test(r.time) ? r.time : '08:00',
       stations: list(r.stations).map((s) => newStation({
@@ -84,7 +90,7 @@ export function clean(saved, zone) {
       })),
     },
     packed: Object.fromEntries(Object.keys(saved.packed ?? {}).map((k) => [k, true])),
-    ui: { ...base.ui, ...Object.fromEntries(Object.entries(ui).filter(([k, v]) => k in base.ui && typeof v === 'string')) },
+    ui: { ...base.ui, ...Object.fromEntries(Object.entries(ui).filter(([k, v]) => k in base.ui && typeof v === typeof base.ui[k])) },
   };
 }
 

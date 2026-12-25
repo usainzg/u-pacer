@@ -1,10 +1,13 @@
-import { between, climb, descents, measure, passes } from '../js/course.js';
+import { between, climb, descents, measure, passes, steepness, summits } from '../js/course.js';
 import { clock, moment, pace, parsePace, parseSpan, span } from '../js/format.js';
+import { follow, timeAt } from '../js/follow.js';
 import { planFuel } from '../js/fuel.js';
 import { readRace } from '../js/gpx.js';
 import { GRADES, estimate, learn, paceAt, piecesOf, shares, tired } from '../js/pace.js';
 import { readRecording } from '../js/recording.js';
 import { SAMPLE_STATIONS, sampleDate, samplePoints } from '../js/sample.js';
+import { drop, everyRace, keep, take } from '../js/library.js';
+import { readStations } from '../js/stations.js';
 import { clean, fresh } from '../js/store.js';
 import { simulate } from '../js/simulate.js';
 import { darkness, sunHeight } from '../js/sun.js';
@@ -53,6 +56,20 @@ test('descents: found with their steepness; a small rise does not split one', ()
   const c = measure(line(6000, (d) => (d < 2000 ? d * 0.2 : d < 3000 ? 400 - (d - 2000) * 0.2 : d < 3100 ? 200 + (d - 3000) * 0.1 : Math.max(0, 210 - (d - 3100) * 0.2))));
   const found = descents(c);
   eq(found.length, 1); near(found[0].from, 2000, 80); near(found[0].drop, 400, 6); near(found[0].grade, -18, 1.5);
+});
+test('steepness: climbs by level, downhill and short bits left out', () => {
+  const c = measure(line(6000, (d) => (d < 2000 ? 0 : d < 4000 ? (d - 2000) * 0.15 : 300 - (d - 4000) * 0.15)));
+  const parts = steepness(c);
+  eq(parts.at(0).from, 0); near(parts.at(-1).to, 6000, 1);
+  parts.slice(1).forEach((p, i) => near(p.from, parts[i].to, 1e-6));
+  const main = parts.find((p) => p.level === 2);
+  near(main.from, 2100, 120); near(main.to, 3950, 120); eq(parts.at(-1).level, 0);
+});
+test('summits: the real tops, highest first, without small bumps', () => {
+  const c = measure(line(9000, (d) => 400 + 300 * Math.sin(d / 900) + (d > 5000 ? 100 : 0) + 10 * Math.sin(d / 100)));
+  const tops = summits(c);
+  eq(tops.length, 2); ok(tops[0].ele > tops[1].ele && tops[0].at > 6000, 'order'); near(tops[1].at, 1414, 250);
+  eq(summits(measure(line(3000, () => 100))), []);
 });
 test('passes: out and back goes by twice, a far place never', () => {
   const out = line(5000, () => 0), c = measure([...out, ...out.slice(0, -1).reverse()]);
@@ -158,6 +175,71 @@ test('race: afternoon heat is a share of the section', () => {
 test('race: two stations on the same spot do not break it', () => {
   const r = simulate(flat, [], [{ at: 5000, stop: 60 }, { at: 5000, stop: 60 }, { at: 19999, stop: 0 }], RUNNER, NOON);
   ok(r.points.every((p) => Number.isFinite(p.likely)), 'finite'); near(r.points[2].likely - r.points[1].likely, 60, 1);
+});
+
+test('goal: the plan finishes on it, and says what it takes', () => {
+  const c = measure(samplePoints()), stops = SAMPLE_STATIONS.map((s) => ({ at: s.km * 1000, stop: s.stop * 60 })), r = { ...RUNNER, fade: 1.5, nightFlat: 8, nightDown: 15 };
+  const go = (goal, runner = r) => simulate(c, [], stops, runner, MIDNIGHT, 0, null, goal), own = go(null).points.at(-1).likely;
+  eq(go(null).goal, null);
+  const fast = go(own * 0.9);
+  near(fast.points.at(-1).likely, own * 0.9, 5); ok(fast.goal.push < -0.08 && fast.goal.push > -0.13, 'push'); ok(fast.goal.chance < 0.2, 'odds');
+  near(go(own).goal.push, 0, 0.001); near(go(own).goal.chance, 0.5, 0.15);
+  // The same pace set as effort gives the same race.
+  near(go(null, { ...r, effort: fast.goal.push * 100 }).points[3].likely, fast.points[3].likely, 5);
+  eq(go(600).goal.reached, false);
+});
+
+// ---- comparing with a recording ----
+test('follow: times along the course, with GPS noise, a rest and a wrong turn', () => {
+  const c = measure(line(5000, () => 0)), rec = [];
+  let t = 100;
+  for (let d = 0; d <= 5000; d += 10) {
+    t += 4 + (d === 3000 ? 600 : 0);
+    rec.push([t, (Math.sin(d) * 8) / 111195, d / 111194.93]);
+    if (d === 2000) for (let k = 1; k <= 40; k++) rec.push([(t += 4), ((k < 20 ? k : 40 - k) * 10) / 111195, d / 111194.93]);
+  }
+  const { marks, reached } = follow(c, rec);
+  near(reached, 5000, 30); near(timeAt(marks, 1000), 400, 45); near(timeAt(marks, 2900), 1160 + 160, 60); near(timeAt(marks, 4000), 1600 + 160 + 600, 60);
+});
+test('follow: out and back is not cut short, and an unfinished race stops where it stopped', () => {
+  const out = line(4000, () => 0), c = measure([...out, ...out.slice(0, -1).reverse()]);
+  const rec = [...out, ...out.slice(0, -1).reverse()].map(([x, y], i) => [i * 4, x, y]);
+  near(timeAt(follow(c, rec).marks, 6000), 2400, 60);
+  const half = follow(c, rec.slice(0, 501));
+  near(half.reached, 5000, 60); eq(timeAt(half.marks, 7000), null);
+  ok(follow(c, rec.map(([t, x, y]) => [t, x + 1, y])).reached === 0, 'elsewhere');
+});
+
+// ---- lists and kept races ----
+test('stations: lists as race websites write them', () => {
+  eq(readStations('16.2 Larch hut\nkm 27: Mill bridge\n3. Stone chapel 40,5 km\nBriefing\n90 Too far\nHigh farm (55 km)', 80).map((s) => [s.km, s.name]),
+    [[16.2, 'Larch hut'], [27, 'Mill bridge'], [40.5, 'Stone chapel'], [55, 'High farm']]);
+  eq(readStations('50 Half way', 98, 0.98)[0].km, 49);
+});
+/** Waits for the database. Headless Chrome skips time while nothing loads, which would end the tests first, so keep loading. */
+async function stored(promise) {
+  let done = false;
+  const end = promise.finally(() => { done = true; });
+  while (!done) await fetch('index.html', { cache: 'no-store' });
+  return end;
+}
+test('kept races: saved, listed, opened and deleted', async () => {
+  await stored(keep({ id: 'test-a', name: 'A', date: '2027-01-01', km: 1, race: { points: [[1, 2]] } }));
+  await stored(keep({ id: 'test-b', name: 'B', date: '2027-02-01', km: 2, race: {} }));
+  eq((await stored(everyRace())).filter((r) => r.id.startsWith('test-')).map((r) => r.name), ['B', 'A']);
+  eq((await stored(take('test-a'))).race.points, [[1, 2]]);
+  await stored(drop('test-a')); await stored(drop('test-b')); eq(await stored(take('test-a')), undefined);
+});
+test('every module is stored for offline use', async () => {
+  const worker = await (await fetch('../sw.js')).text(), listed = worker.match(/const MODULES = \[([^\]]*)/)[1].match(/[\w/-]+/g);
+  const found = new Set(), look = async (name) => {
+    if (found.has(name)) return;
+    found.add(name);
+    const text = await (await fetch(`../js/${name}.js`)).text();
+    for (const [, path] of text.matchAll(/from '(\.\.?\/[\w/-]+)\.js'/g)) await look(new URL(path, `http://x/${name}`).pathname.slice(1));
+  };
+  await look('app');
+  eq(listed.sort(), [...found].sort());
 });
 
 // ---- fuel ----

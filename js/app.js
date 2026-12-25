@@ -1,13 +1,16 @@
 // Holds the plan, works everything out again after each change, and answers clicks, typing and files.
-import { descents, guessRough, measure, metres, passes } from './course.js';
-import { clock, km, longDate, moment, pace, parsePace, parseSpan, span, weekday } from './format.js';
+import { descents, guessRough, measure, metres, passes, steepness, summits } from './course.js';
+import { clock, dayName, km, longDate, moment, pace, parsePace, parseSpan, span, weekday } from './format.js';
+import { follow, timeAt } from './follow.js';
 import { planFuel } from './fuel.js';
 import { readRace } from './gpx.js';
 import { estimate, learn, paceAt, piecesOf } from './pace.js';
+import { drop, everyRace, keep, take } from './library.js';
 import { readRecording } from './recording.js';
 import { simulate } from './simulate.js';
+import { readStations } from './stations.js';
 import { clean, load, newId, newStation, save } from './store.js';
-import { curveScale, profileBox } from './ui/charts.js';
+import { curveScale, heights, profileBox } from './ui/charts.js';
 import { html, show } from './ui/dom.js';
 import * as views from './ui/views.js';
 
@@ -22,7 +25,7 @@ function work() {
   const { race, runner, fuel, ui, packed } = state;
   if (measured.points !== race.points) {
     const course = measure(race.points);
-    measured = { points: race.points, course, slopes: descents(course) };
+    measured = { points: race.points, course, slopes: descents(course), steep: steepness(course, Math.max(200, course.distance / 120)), tops: summits(course) };
   }
   const { course } = measured, end = course.distance;
   for (const s of race.stations) s.km = Math.max(0.05, Math.min(end / 1000 - 0.05, s.km));
@@ -30,17 +33,20 @@ function work() {
   const slopes = measured.slopes.map((s) => ({ ...s, level: race.levels[s.id] ?? guessRough(s.grade) }));
   const start = moment(race.date, race.time, race.zone), [h, min] = race.time.split(':').map(Number);
   const stops = race.stations.map((s) => ({ at: s.km * 1000, stop: s.stop * 60, cutoff: s.cutoff }));
-  const sim = simulate(course, slopes, stops, runner, start, h * 60 + min, race.finishCutoff);
+  const run = (goal) => simulate(course, slopes, stops, runner, start, h * 60 + min, race.finishCutoff, goal), sim = run(race.goal);
   const places = [
     { id: 'start', water: true, bag: false, crew: false, eat: 0, extras: race.startExtras }, ...race.stations,
     { id: 'finish', water: false, bag: false, crew: race.finishCrew, eat: 0, stop: 0, extras: [] },
   ];
   const atClock = (t) => clock(start + t * 1000, race.zone), firstDay = weekday(start, race.zone);
   model = {
-    race, runner, fuel, ui, packed, course, slopes, sim, places,
+    race, runner, fuel, ui, packed, run, course, slopes, sim, places, steep: measured.steep, tops: measured.tops,
     names: ['Start', ...race.stations.map((s) => s.name || 'Aid station'), 'Finish'],
     limits: [null, ...race.stations.map((s) => s.cutoff), race.finishCutoff],
     plan: planFuel(sim.sections, places, fuel), startMinute: h * 60 + min, clock: atClock, dateText: longDate(start, race.zone),
+    /** The same without the day, and the day by itself: null when showing race time. */
+    time: (t) => (ui.times === 'race' ? span(t) : atClock(t)),
+    day: (t) => (ui.times === 'race' ? null : dayName(start + t * 1000, race.zone)),
     /** A moment of the race as the runner chose to see it. Later days get their name. */
     when: (t, how = ui.times) => {
       if (how === 'race') return span(t);
@@ -75,6 +81,7 @@ function change(edit, { undo = true } = {}) {
   edit();
   if (before && before.text !== picture().text) { past.push(before); if (past.length > 40) past.shift(); }
   work(); draw();
+  keepSoon();
   const kept = save(state);
   if (!kept && !full) say('This browser has no room to remember the plan. Use Save plan to keep it as a file.', true);
   full = !kept;
@@ -84,8 +91,26 @@ function undo() {
   if (!last) return;
   const old = JSON.parse(last.text);
   state = { ...old, ui: state.ui, race: { ...old.race, points: last.points } };
-  work(); draw(); save(state);
+  work(); draw(); save(state); keepSoon();
 }
+
+// ---- My races ----
+let waiting = 0, armed = null;
+/** Keeps the open race in the database, once the typing pauses. The made-up race is not worth keeping. */
+function keepNow() {
+  clearTimeout(waiting); waiting = 0;
+  const { race, packed } = state;
+  if (race.sample) return Promise.resolve();
+  return keep(structuredClone({ id: race.id, name: race.name || 'Race', date: race.date, km: measured.course.distance / 1000, saved: Date.now(), race, packed })).catch(() => {});
+}
+function keepSoon() { clearTimeout(waiting); waiting = setTimeout(keepNow, 500); }
+document.addEventListener('visibilitychange', () => { if (document.hidden && waiting) keepNow(); });
+async function listRaces() {
+  await keepNow();
+  show($('races'), views.races(await everyRace().catch(() => []), state.race.id, armed));
+  if (!$('races').open) $('races').showModal();
+}
+
 function say(text, bad = false) {
   $('notice').hidden = !text;
   $('notice').classList.toggle('bad', bad);
@@ -121,7 +146,7 @@ document.addEventListener('change', (e) => {
   change(() => {
     setPath(path, value);
     if (/^runner\.runs\.\d+\.on$/.test(path)) relearn();
-    if (path === 'race.name') state.race.sample = false;
+    if (path === 'race.name' && state.race.sample) { state.race.sample = false; state.race.id = newId(); }
   });
 });
 
@@ -152,12 +177,9 @@ const DO = {
   },
   'remove-station': ({ i }) => change(() => state.race.stations.splice(i, 1)),
   'paste-stations': () => {
-    const rows = $('paste').value.split('\n').flatMap((text) => {
-      const m = text.match(/(?:km\s*)?(\d+(?:[.,]\d+)?)\s*(?:km\b)?/i);
-      if (!m) return [];
-      const at = Number(m[1].replace(',', '.')), name = text.replace(m[0], ' ').replace(/^[\s:;,\-–|]+|[\s:;,\-–|]+$/g, '').slice(0, 60);
-      return at > 0 && at * 1000 < model.course.distance ? [newStation({ km: at, name: name || `Aid station at km ${m[1]}` })] : [];
-    });
+    const length = model.course.distance / 1000, typed = $('paste-length').value.trim(), official = typed ? Number(typed.replace(',', '.')) : length;
+    if (!(official > length * 0.7 && official < length * 1.4)) { say(`The official length should be close to the ${length.toFixed(1)} km of your GPX.`, true); return; }
+    const rows = readStations($('paste').value, length, length / official).map(newStation);
     if (!rows.length) { say('No line had a kilometre inside the race. Write one per line, such as “16.2 Larch hut”.', true); return; }
     change(() => { state.race.stations = rows; });
     say(`${rows.length} aid stations added. Set their stops, cut-offs and drop bags.`);
@@ -170,6 +192,26 @@ const DO = {
   'add-product': () => change(() => state.fuel.products.push({ id: newId(), name: 'New product', kind: 'gel', carbs: 25, sodium: 0, ml: 500, share: 20 })),
   'remove-product': ({ i }) => change(() => state.fuel.products.splice(i, 1)),
   'remove-extra': ({ point, i }) => change(() => model.places[point].extras.splice(i, 1)),
+  races: () => { armed = null; listRaces(); },
+  'close-races': () => $('races').close(),
+  'open-kept': async ({ id }) => {
+    const found = await take(id), safe = found && clean({ ...state, race: found.race, packed: found.packed }, HERE);
+    if (!safe) { say('That race could not be opened.', true); return; }
+    change(() => { state.race = safe.race; state.packed = safe.packed; });
+    $('races').close();
+    say(`Opened ${state.race.name}.`);
+  },
+  'drop-kept': async ({ id }) => {
+    if (armed === id) { armed = null; await drop(id); } else armed = id;
+    listRaces();
+  },
+  'remove-actual': () => change(() => { state.race.actual = null; }),
+  'match-effort': () => {
+    const real = timeAt(state.race.actual.marks, model.course.distance), { push } = model.run(real).goal;
+    const effort = Math.round(((1 + state.runner.effort / 100) * (1 + push) - 1) * 1000) / 10;
+    change(() => { state.runner.effort = Math.max(-30, Math.min(50, effort)); state.race.goal = null; });
+    say(`Effort is now ${Math.abs(state.runner.effort)}% ${state.runner.effort < 0 ? 'faster' : 'slower'} than your runs, under My pace. It applies to all your races.`);
+  },
   'save-plan': () => {
     const url = URL.createObjectURL(new Blob([JSON.stringify({ app: 'u-pacer', ...state })], { type: 'application/json' }));
     const a = Object.assign(document.createElement('a'), { href: url, download: `${state.race.name.replace(/[^\p{L}\p{N}]+/gu, '-') || 'race'}.u-pacer.json` });
@@ -208,7 +250,7 @@ async function openRace(file) {
   });
   change(() => {
     state.race = {
-      ...state.race, name: found.name || 'Race', sample: false, points: found.points, stations,
+      ...state.race, id: newId(), goal: null, actual: null, name: found.name || 'Race', sample: false, points: found.points, stations,
       finishCutoff: null, finishCrew: false, startExtras: [], levels: {}, note: '',
     };
     state.packed = {};
@@ -240,17 +282,25 @@ async function openRuns(files) {
     added.length && !learned ? 'Not enough yet: the runs need 3 km on the move between them.' : '', ...failed,
   ].filter(Boolean).join(' '), failed.length > 0 || !learned);
 }
+async function openActual(file) {
+  const run = readRecording(await file.arrayBuffer(), file.name), { marks, reached } = follow(model.course, run.points);
+  if (reached < model.course.distance * 0.3) throw new Error('This recording does not follow the race.');
+  change(() => { state.race.actual = { name: file.name.replace(/\.[^.]+$/, '').slice(0, 60), marks }; });
+}
 async function openPlan(file) {
   let saved = null;
   try { saved = clean(JSON.parse(await file.text()), HERE); } catch { /* said below */ }
   if (!saved) throw new Error('This is not a plan saved from u-pacer.');
+  if (!saved.race.sample) saved.race.id = newId(); // never writes over a race you already have
   change(() => { state = saved; });
+  $('races').close();
   say(`Opened the plan for ${state.race.name}.`);
 }
 async function openFiles(kind, files) {
   if (!files.length) return;
   try {
     if (kind === 'runs-file') await openRuns(files);
+    else if (kind === 'actual-file') await openActual(files[0]);
     else if (kind === 'plan-file' || /\.json$/i.test(files[0].name)) await openPlan(files[0]);
     else await openRace(files[0]);
   } catch (err) { say(`${files[0].name}: ${err.message}`, true); }
@@ -277,14 +327,15 @@ function point(svg, x, y, lines) {
 const spot = { profile: 0, curve: 0 };
 const READOUT = {
   profile(svg, d) {
-    const { course, sim } = model, box = profileBox(width), low = Math.min(...course.ele), range = Math.max(100, Math.max(...course.ele) - low);
+    const { course, sim } = model, box = profileBox(width), { y: height } = heights(course, box);
     const at = Math.max(0, Math.min(course.distance, d)), i = Math.min(course.count - 1, Math.floor(at / course.step)), t = sim.clockAt(at);
     spot.profile = at;
-    const y = box.top + box.plot - ((course.eleAt(at) - low + range * 0.12) / (range * 1.24)) * box.plot;
+    const next = sim.points.findIndex((p, k) => k && p.at >= at - 1);
     const slope = model.slopes.find((s) => s.level && s.from <= at && s.to >= at);
-    point(svg, box.left + (at / course.distance) * box.inner, y, [
+    point(svg, box.left + (at / course.distance) * box.inner, height(course.eleAt(at)), [
       `${model.when(t, 'clock')}, after ${span(t)}`, `km ${km(at)}, ${Math.round(course.eleAt(at))} m`,
       `Gradient ${course.grade[i].toFixed(0).replace('-', '−')}%${slope ? ', rough descent' : ''}${sim.darkAt(t) > 0.5 ? ', dark' : ''}`,
+      `${km(Math.max(0, sim.points[next].at - at))} km to ${model.names[next]}`,
     ]);
   },
   curve(svg, g) {
@@ -314,3 +365,9 @@ const resized = new ResizeObserver(() => { if (Math.floor($('head').clientWidth)
 
 work(); draw();
 resized.observe($('head'));
+if (!state.race.sample) keepSoon();
+
+if ('serviceWorker' in navigator && !/^(localhost|127\.0\.0\.1)$/.test(location.hostname)) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data === 'updated') say('A new version is ready. Reload the page to use it.'); });
+}

@@ -30,12 +30,15 @@ const pick = (sorted, share) => {
  * startMinute: clock time of the start, in minutes. limit: cut-off at the finish, in seconds, or null.
  * runner: { curve, effort %, fade % per hour, nightFlat %, nightDown %, swing % }.
  *
- * Gives { points, sections, clockAt, darkAt }. points[0] is the start and the last is the finish, each with
+ * goal: seconds to finish in, or null. With a goal every step is made faster or slower by the same share, and the result
+ * has goal: { push, chance, reached }: 0.05 is 5% slower than your own pace, `chance` how often your own pace is enough.
+ *
+ * Gives { points, sections, clockAt, darkAt, goal }. points[0] is the start and the last is the finish, each with
  * { at, best, likely, worst, leave, chance }: seconds since the start, `leave` after the likely stop, and
  * `chance` the share of races inside the cut-off. sections[i] runs from points[i] to points[i + 1], with
  * { distance, up, down, best, likely, worst, dark, mayBeDark, heat }, in seconds on the move.
  */
-export function simulate(course, slopes, stops, runner, start, startMinute = 0, limit = null) {
+export function simulate(course, slopes, stops, runner, start, startMinute = 0, limit = null, goal = null) {
   const { count, step, grade } = course;
   const plain = new Float64Array(count), rough = new Float64Array(count), night = new Float64Array(count);
   for (let i = 0; i < count; i++) {
@@ -74,22 +77,38 @@ export function simulate(course, slopes, stops, runner, start, startMinute = 0, 
     return arrive;
   };
   const even = { pace: 1, fade: 1, rough: 1, night: 1, stop: 1, section: places.map(() => 1) };
-  const clocks = new Float64Array(count + 1), likely = race(even, clocks);
+  const swing = runner.swing / 100;
+  /** Runs the race many times: when each place is reached, and how long each section takes. */
+  const often = () => {
+    const roll = dice(20260), arrivals = places.map(() => []), lengths = places.map(() => []);
+    for (let n = 0; n < TIMES; n++) {
+      const about = (spread) => Math.exp(roll() * spread);
+      const luck = {
+        pace: about(swing), fade: about(0.45), rough: about(0.35), night: about(0.35), stop: about(0.35),
+        section: places.map(() => about(0.03)),
+      };
+      const arrive = race(luck);
+      arrive.forEach((t, i) => {
+        arrivals[i].push(t);
+        lengths[i].push(t - (i ? arrive[i - 1] + places[i - 1].stop * luck.stop : 0));
+      });
+    }
+    return { arrivals, lengths };
+  };
 
-  const roll = dice(20260), swing = runner.swing / 100;
-  const arrivals = places.map(() => []), lengths = places.map(() => []);
-  for (let n = 0; n < TIMES; n++) {
-    const about = (spread) => Math.exp(roll() * spread);
-    const luck = {
-      pace: about(swing), fade: about(0.45), rough: about(0.35), night: about(0.35), stop: about(0.35),
-      section: places.map(() => about(0.03)),
-    };
-    const arrive = race(luck);
-    arrive.forEach((t, i) => {
-      arrivals[i].push(t);
-      lengths[i].push(t - (i ? arrive[i - 1] + places[i - 1].stop * luck.stop : 0));
-    });
+  let aim = null;
+  if (goal) {
+    const chance = often().arrivals.at(-1).filter((t) => t <= goal).length / TIMES;
+    let low = 0.3, high = 4;
+    for (let n = 0; n < 30; n++) {
+      const mid = (low + high) / 2;
+      if (race({ ...even, pace: mid }).at(-1) > goal) high = mid; else low = mid;
+    }
+    const push = (low + high) / 2;
+    for (let i = 0; i < count; i++) plain[i] *= push;
+    aim = { push: push - 1, chance, reached: push > 0.31 && push < 3.99 };
   }
+  const clocks = new Float64Array(count + 1), likely = race(even, clocks), { arrivals, lengths } = often();
   const range = (all, middleValue) => {
     const sorted = [...all].sort((a, b) => a - b);
     return { best: Math.min(middleValue, pick(sorted, BEST)), likely: middleValue, worst: Math.max(middleValue, pick(sorted, WORST)) };
@@ -116,5 +135,5 @@ export function simulate(course, slopes, stops, runner, start, startMinute = 0, 
     const x = Math.max(0, Math.min(count, d / step)), i = Math.min(count - 1, Math.floor(x));
     return clocks[i] + (clocks[i + 1] - clocks[i]) * (x - i);
   };
-  return { points, sections, clockAt, darkAt, sun: (t) => sunHeight(start + t * 1000, middle[0], middle[1]) };
+  return { points, sections, clockAt, darkAt, goal: aim, sun: (t) => sunHeight(start + t * 1000, middle[0], middle[1]) };
 }

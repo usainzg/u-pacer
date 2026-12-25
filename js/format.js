@@ -40,6 +40,7 @@ function formatter(zone, options) {
 export const clock = (ms, zone) =>
   formatter(zone, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(Math.round(ms / 60000) * 60000);
 export const weekday = (ms, zone) => formatter(zone, { weekday: 'short' }).format(Math.round(ms / 60000) * 60000);
+export const dayName = (ms, zone) => formatter(zone, { weekday: 'long', day: 'numeric', month: 'long' }).format(Math.round(ms / 60000) * 60000);
 export const longDate = (ms, zone) =>
   formatter(zone, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }).format(ms);
 

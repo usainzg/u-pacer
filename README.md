@@ -14,15 +14,17 @@ Then open <http://localhost:8090>. Any static web server works. It starts with a
 
 ## Use it
 
-1. **Open race GPX.** Waypoints within 500 m of the line become aid stations; peaks, viewpoints and turns are left out. A route from u-planner brings its stops along. If the file has none, add them or paste the list from the race website under *Course*. Then set the start.
+1. **Open race GPX.** Waypoints within 500 m of the line become aid stations; peaks, viewpoints and turns are left out. A route from u-planner brings its stops along. If the file has none, add them or paste the list from the race website under *Course*; give the official length too, and the kilometres are stretched to fit your GPX. Then set the start, and a goal time if you have one: the whole plan follows it, and it says how much faster than your own pace that is.
 2. **Course.** For each aid station: minutes stopped, cut-off, carbs eaten there, and whether there is water, a drop bag or crew. For each long descent: how rough it is.
 3. **My pace.** Add FIT, GPX or TCX files of your own runs. Long, hilly ones say the most, and one of 2.5 hours or more also teaches how much you slow down. Every value can be changed by hand.
-4. **Splits.** Best, likely and worst time at each aid station, as clock or race time, and the odds of making each cut-off.
+4. **Splits.** The profile at the top shows the light at the hour you get to each place, climbs brighter the steeper they are, rough descents in pink, and the distance and climb of each section. Move over it, or use the arrow keys, to read any point. Below it are the best, likely and worst times at each aid station, as clock or race time, and the odds of making each cut-off. *Compare with a recording* puts the real times of a race you have run beside the predicted ones, and *Match my effort to it* corrects the difference.
 5. **Fuel.** Carbs, water and sodium per hour, and the products you use. Gives what each section needs and how many of each thing to take.
 6. **Drop bags.** A checklist for each place you pick things up, and what to buy.
-7. **Cards.** One for the runner and one for the crew. Print them, or save as PDF.
+7. **Cards.** One for the runner, with the way from each place to the next, and one for the crew, with a list to tick and room to write down when you came in. *Race profile* adds the profile to both. They are made for black and white. Print them, or save as PDF.
 
-The plan stays in this browser. *Save plan* makes a file to keep or to open on another device. It contains the pace of your runs, but not where you ran them.
+**My races** keeps every race you open, in this browser only. Your pace, fuel and products are shared by all of them. From there you can save a plan as a file, to keep or to open on another device. It contains the pace of your runs, but not where you ran them.
+
+**Without a signal** the app still opens once you have visited it online. On a phone, choose *Install app* or *Add to Home screen* in the browser menu.
 
 ## How the times are worked out
 
@@ -39,15 +41,20 @@ Heat, altitude, mud, queues and getting lost are not included. Fuel figures are 
 
 | File | What it does |
 | --- | --- |
-| `js/course.js` | Distance, elevation, gradients, descents, where places lie on the line |
+| `js/course.js` | Distance, elevation, gradients, climbs, summits, descents, where places lie on the line |
 | `js/pace.js` | Pace at each gradient, tiredness, learning from recordings |
 | `js/simulate.js` | Runs the race, 500 times over |
+| `js/follow.js` | Lines up a recording of the race with the course |
 | `js/fuel.js` | Fuel per section and what goes in each bag |
 | `js/sun.js`, `js/format.js` | Daylight; times, paces and time zones |
 | `js/gpx.js`, `js/recording.js` | Read a race, and recorded runs (the second is a copy from u-planner) |
+| `js/stations.js` | Reads a pasted list of aid stations |
 | `js/store.js`, `js/sample.js` | What a plan holds and how it is saved; the made-up race |
+| `js/library.js` | Keeps every race in the browser's database |
 | `js/app.js` | Works everything out after each change, and answers clicks and files |
 | `js/ui/` | The HTML of each tab, the charts, and safe updates of the page |
+
+`sw.js` stores the app for use without a connection. It is off on `localhost`, so that a reload always shows your changes. A new file in `js/` must be added to its list; the tests check it.
 
 Tests need Google Chrome:
 

@@ -1,9 +1,10 @@
 // The HTML of each part of the page. `m` is the worked-out plan from app.js.
-import { ROUGH } from '../course.js';
+import { ROUGH, STEEP } from '../course.js';
 import { km, litres, pace, span } from '../format.js';
 import { KINDS } from '../fuel.js';
+import { timeAt } from '../follow.js';
 import { GRADES, LITTLE } from '../pace.js';
-import { curveChart, profile } from './charts.js';
+import { curveChart, paperProfile, profile } from './charts.js';
 import { html } from './dom.js';
 
 const round = (v, to = 1) => Math.round(v / to) * to;
@@ -29,16 +30,42 @@ export function head(m, width, zones) {
   const { race, course, sim } = m, end = sim.points.at(-1), dark = sim.sections.reduce((t, s) => t + s.dark, 0);
   const goal = (key, name) => html`<div class="${key}"><dt>${name}</dt><dd>${span(end[key])}</dd><dd class="soft">${m.when(end[key], 'clock')}</dd></div>`;
   return html`<div class="title">
-      <div class="who">${field('race.name', 'text', race.name, html`class="race" aria-label="Race name" maxlength="80"`)}
+      <div class="who">${field('race.name', 'text', race.name, html`class="race ${race.name.length > 28 ? 'long-name' : ''}" aria-label="Race name" maxlength="80"`)}
         <p class="soft">${km(course.distance)} km, ${Math.round(course.up)} m up, ${Math.round(course.down)} m down, ${dark ? `${span(dark)} h in the dark` : 'all in daylight'}${race.sample && '. A made-up race: open your own GPX to replace it.'}</p>
         <div class="start"><label>Start ${field('race.date', 'date', race.date, html`type="date"`)}</label>
           <label><span class="hide">Start time</span>${field('race.time', 'time', race.time, html`type="time"`)}</label>
-          <label><span class="hide">Time zone</span>${choice('race.zone', zones, race.zone, 'text', 'Time zone of the race')}</label></div></div>
-      <dl class="finish" aria-label="Predicted finish">${goal('best', 'Best')}${goal('likely', 'Likely finish')}${goal('worst', 'Worst')}</dl></div>
+          <label><span class="hide">Time zone</span>${choice('race.zone', zones, race.zone, 'text', 'Time zone of the race')}</label>
+          <label>Goal ${field('race.goal', 'span', race.goal ? span(race.goal) : '', html`class="goal" placeholder="none" aria-label="Goal time, hours and minutes"`)}</label></div>
+        ${sim.goal && goalLine(race.goal, sim.goal)}</div>
+      <dl class="finish" aria-label="Predicted finish">${goal('best', 'Best')}${goal('likely', sim.goal ? 'Goal finish' : 'Likely finish')}${goal('worst', 'Worst')}</dl></div>
     <div class="chart" id="profile-box">${profile(m, width)}</div>
-    <p class="key"><span>The sky shows the light at the hour you get there.</span>${m.slopes.some((s) => s.level) && html`<span><i class="swatch"></i>Rough descent</span>`}</p>
+    <p class="key"><span>Sky: the light when you get there.</span>${STEEP.map((g, i) => m.steep.some((s) => s.level === i + 1) && html`<span><i class="swatch s${i + 1}"></i>${i ? '' : 'Climb over '}${g}%${i === STEEP.length - 1 ? ' or more' : ''}</span>`)}${m.slopes.some((s) => s.level) && html`<span><i class="swatch"></i>Rough descent</span>`}</p>
     ${!course.hasEle && html`<p class="warn">This GPX has no elevation, so every section is timed as flat. Export it again with elevation for useful times.</p>`}`;
 }
+
+function goalLine(goal, { push, chance, reached }) {
+  if (!reached) return html`<p class="warn">${span(goal)} is out of reach for any pace, with these stops.</p>`;
+  const share = Math.abs(push * 100), often = Math.round(chance * 100);
+  const how = share < 0.5 ? 'is your own pace' : `means running ${share.toFixed(share < 10 ? 1 : 0)}% ${push < 0 ? 'faster' : 'slower'} than your own pace all the way`;
+  return html`<p class="${push < -0.05 ? 'warn' : 'soft'}">${span(goal)} ${how}. At your own pace, ${often < 1 ? 'fewer than 1' : often} in 100 races make it. The whole plan now follows the goal.</p>`;
+}
+
+/** The real times of a recording of this race, beside the predicted ones. */
+function compared(m) {
+  const { actual } = m.race;
+  if (!actual) return html`<div class="compare"><p class="soft">Have you run this race before? Add the recording to see how close the prediction comes.</p>
+    <button type="button" data-do="choose" data-input="actual-file">Compare with a recording</button></div>`;
+  const all = m.sim.points.slice(1), real = all.map((p) => timeAt(actual.marks, p.at)), seen = real.filter((t) => t !== null).length;
+  const inside = all.filter((p, i) => real[i] !== null && real[i] >= p.best && real[i] <= p.worst).length, end = real.at(-1), gap = end - all.at(-1).likely;
+  return html`<div class="compare"><p><b>${actual.name}:</b> ${end === null ? `stops at km ${km(actual.marks.at(-1)[0])}` : `${span(end)}, ${Math.abs(gap) < 60 ? 'just as predicted' : `${span(Math.abs(gap))} ${gap > 0 ? 'slower' : 'faster'} than ${m.race.goal ? 'the goal' : 'likely'}`}`}. ${inside} of ${seen} times fall between best and worst.</p>
+    ${end !== null && Math.abs(gap) >= 60 && html`<button type="button" data-do="match-effort">Match my effort to it</button>`}<button type="button" class="quiet" data-do="remove-actual">Remove</button></div>`;
+}
+const realTime = (m, p) => {
+  const t = m.race.actual && timeAt(m.race.actual.marks, p.at);
+  if (t === null) return '';
+  const gap = Math.round((t - p.likely) / 60);
+  return html`<small>Real ${m.when(t)}, ${gap === 0 ? 'the same' : `${span(Math.abs(gap) * 60)} ${gap > 0 ? 'later' : 'earlier'}`}</small>`;
+};
 
 function cutoff(m, i) {
   const limit = m.limits[i], { likely, chance } = m.sim.points[i];
@@ -52,15 +79,17 @@ export function splits(m) {
   const { sim, names } = m;
   return html`<section>
     <div class="bar"><h2>When you reach each aid station</h2>${segments('ui.times', [['clock', 'Clock time'], ['race', 'Race time']], m.ui.times)}</div>
-    <div class="scroll"><table class="splits"><thead><tr><th>Aid station</th><th class="wide">Section</th><th class="wide">On the move</th><th>Best</th><th>Likely</th><th>Worst</th><th class="wide">Stop</th><th class="wide">Cut-off</th></tr></thead>
+    <div class="scroll"><table class="splits"><thead><tr><th>Aid station</th><th class="wide">Section</th><th class="wide">On the move</th><th>Best</th><th>${sim.goal ? 'Goal' : 'Likely'}</th><th>Worst</th><th class="wide">Stop</th><th class="wide">Cut-off</th></tr></thead>
     <tbody>${sim.points.slice(1).map((p, k) => {
       const i = k + 1, s = sim.sections[k], last = i === sim.points.length - 1;
       return html`<tr class="${last ? 'last' : ''}"><th scope="row"><div class="place"><span class="pin">${last ? 'F' : i}</span><span>${names[i]}<small>km ${km(p.at)}</small><span class="narrow">${m.limits[i] && cutoff(m, i)}</span></span></div></th>
         <td class="wide">${km(s.distance)} km<small>+${Math.round(s.up)} / −${Math.round(s.down)} m</small></td>
         <td class="wide">${span(s.likely)}<small>${pace(s.likely / (s.distance / 1000 || 1))} /km${s.dark > 600 && `, ${span(s.dark)} dark`}</small></td>
-        <td>${m.when(p.best)}</td><td class="main">${m.when(p.likely)}</td><td>${m.when(p.worst)}</td>
+        <td>${m.when(p.best)}</td><td class="main">${m.when(p.likely)}${realTime(m, p)}</td><td>${m.when(p.worst)}</td>
         <td class="wide">${last ? '' : `${m.places[i].stop} min`}</td><td class="wide">${cutoff(m, i)}</td></tr>`;
     })}</tbody></table></div>
+    ${compared(m)}
+    ${sim.goal && html`<p class="${sim.goal.push < -0.05 ? 'warn' : 'soft'}">These times and cut-off odds hold only if you can keep up the goal pace. Clear the goal to see them at your own pace.</p>`}
     <p class="soft">The race is run 500 times with good and bad days. One in ten is faster than best, and one in ten slower than worst. A cut-off is safe when at least 95% of them make it, and at risk under 70%.</p>
     ${sim.points.length === 2 && html`<p class="warn">This race has no aid stations yet. <button type="button" class="link" data-do="pick" data-path="ui.tab" data-value="course">Add them under Course</button>.</p>`}
   </section>`;
@@ -81,6 +110,7 @@ export function course(m) {
       : html`<p class="soft">None yet. Add them one by one, or paste the list from the race website.</p>`}
     <div class="row"><button type="button" data-do="add-station">Add aid station</button></div>
     <details><summary>Paste a list</summary><p class="soft">One per line, with the kilometre and the name, such as “16.2 Larch hut”. It replaces the stations above.</p>
+      <div class="field paste-length"><label for="paste-length">Official length of the race<small>If it differs from your GPX, the kilometres are stretched to fit.</small></label><span class="unit"><input id="paste-length" inputmode="decimal" placeholder="${km(m.course.distance)}" autocomplete="off"><i>km</i></span></div>
       <textarea id="paste" rows="5" aria-label="List of aid stations"></textarea><div class="row"><button type="button" data-do="paste-stations">Use this list</button></div></details>
     <div class="fields two">${row('Finish cut-off', field('race.finishCutoff', 'span', race.finishCutoff ? span(race.finishCutoff) : '', html`placeholder="none" aria-label="Finish cut-off"`), 'h:mm')}
       <div class="field">${tick('race.finishCrew', race.finishCrew, 'My crew is at the finish')}</div></div></section>
@@ -164,31 +194,58 @@ export function bags(m) {
 }
 
 export function cards(m) {
-  const { race, sim, plan, names } = m, last = sim.points.length - 1;
-  /** From best to worst, naming the day once when both fall on it. */
-  const range = (p) => {
-    const a = m.when(p.best), b = m.when(p.worst), day = b.split(' ')[0];
-    return `${a} to ${b.includes(' ') && a.startsWith(`${day} `) ? b.slice(day.length + 1) : b}`;
-  };
-  const line = (p) => html`<b>${m.when(p.likely)}</b><small>${range(p)}</small>`;
+  const { race, sim, plan, names, course } = m, last = sim.points.length - 1, end = sim.points[last];
+  /** A time without its day, unless that is not the day of the row it stands in. */
+  const near = (t, row) => (m.day(t) === m.day(row) ? m.time(t) : m.when(t));
+  const range = (p) => `${near(p.best, p.likely)} to ${near(p.worst, p.likely)}`;
   const crew = m.places.map((p, i) => i).filter((i) => i > 0 && m.places[i].crew);
-  const supplyAt = new Map(plan.supplies.map((s) => [s.point, s]));
-  const water = new Map(plan.legs.map((l) => [l.from, l]));
-  const facts = `${m.dateText}, start ${race.time}. ${km(m.course.distance)} km, ${Math.round(m.course.up)} m up.`;
+  const supplyAt = new Map(plan.supplies.map((s) => [s.point, s])), water = new Map(plan.legs.map((l) => [l.from, l]));
+  const fill = (i) => litres(Math.min(water.get(i).water, m.fuel.flasks));
+  const pin = (i) => html`<span class="pin">${i === 0 ? 'S' : i === last ? 'F' : i}</span>`;
+  const newDay = (t, before) => m.day(t) !== null && (before === null || m.day(t) !== m.day(before));
+  const top = (what) => html`<header><h3>${race.name}</h3><span>${what}</span></header>
+    <p class="facts">${m.dateText}, start ${race.time}. ${km(course.distance)} km, +${Math.round(course.up)} m, −${Math.round(course.down)} m.</p>`;
+  const rough = m.slopes.some((s) => s.level), night = sim.sections.some((s) => s.dark > 0), steep = m.steep.some((s) => s.level > 1);
+  const picture = (width, id) => m.ui.profile && html`<figure>${paperProfile(m, width, id)}<figcaption>${[night && 'Grey sky: night', steep && 'dark ground: steep climb', rough && 'stripes: rough descent'].filter(Boolean).join(', ')}</figcaption></figure>`;
+
+  const runner = sim.points.map((p, i) => {
+    const s = sim.sections[i], place = m.places[i];
+    return html`${newDay(p.likely, i ? sim.points[i - 1].likely : null) && html`<p class="day">${m.day(p.likely)}</p>`}
+      <div class="stop">${pin(i)}<div class="where"><b>${names[i]}</b><span>km ${km(p.at)}${m.limits[i] && html`, <strong>cut-off ${near(m.limits[i], p.likely)}</strong>`}</span></div>
+        <div class="at"><b>${m.time(p.likely)}</b>${i > 0 && html`<span>${range(p)}</span>`}</div></div>
+      ${s && html`<div class="leg">
+        <p><b>${km(s.distance)} km</b> +${Math.round(s.up)} −${Math.round(s.down)} m, <b>${span(s.likely)}</b> to ${names[i + 1]}</p>
+        <p>${water.has(i) ? html`<b>Fill ${fill(i)}</b>` : html`<b>No water here</b>`}${i > 0 && place.bag ? ', pick up your bag' : i > 0 && place.crew ? ', restock from your crew' : ''}</p>
+        ${plan.sections[i].items.length > 0 && html`<p>${things(plan.sections[i].items)}</p>`}</div>`}`;
+  });
+
+  const meet = crew.map((i, k) => {
+    const p = sim.points[i], s = supplyAt.get(i);
+    return html`${newDay(p.likely, k ? sim.points[crew[k - 1]].likely : null) && html`<p class="day">${m.day(p.likely)}</p>`}
+      <div class="meet"><div class="stop">${pin(i)}<div class="where"><b>${names[i]}</b><span>km ${km(p.at)}${i < last && html`, stops ${m.places[i].stop} min`}</span></div></div>
+        <dl><div><dt>Be there by</dt><dd>${near(Math.max(0, p.best - 900), p.likely)}</dd></div><div class="main"><dt>Likely</dt><dd>${m.time(p.likely)}</dd></div>
+          <div><dt>Latest</dt><dd>${near(p.worst, p.likely)}</dd></div><div><dt>Cut-off</dt><dd>${m.limits[i] ? near(m.limits[i], p.likely) : '–'}</dd></div><div class="write"><dt>Came in at</dt><dd></dd></div></dl>
+        ${s && html`<ul>${water.has(i) && html`<li>Fill ${fill(i)} of water</li>`}${contents(m, s).map((x) => html`<li>${x.text}</li>`)}</ul>`}</div>`;
+  });
+
   return html`<section class="screen"><div class="bar"><h2>Cards to print</h2>${segments('ui.card', [['runner', 'Runner'], ['crew', 'Crew'], ['both', 'Both']], m.ui.card)}
-      ${segments('ui.times', [['clock', 'Clock time'], ['race', 'Race time']], m.ui.times)}<button type="button" class="primary" data-do="print">Print or save as PDF</button></div>
+      ${segments('ui.times', [['clock', 'Clock time'], ['race', 'Race time']], m.ui.times)}${tick('ui.profile', m.ui.profile, 'Race profile')}<button type="button" class="primary" data-do="print">Print or save as PDF</button></div>
     <div class="field wide-field"><label for="f-race.note">Note on the cards</label>${field('race.note', 'text', race.note, html`placeholder="Crew phone, bib number, car park" maxlength="200"`)}</div>
-    <p class="soft">The runner card is 10.5 cm wide, to fold into a pocket or a phone case. Print at 100%.</p></section>
+    <p class="soft">The runner card is 10.5 cm wide, to fold into a pocket or a phone case. Print at 100%. Everything reads in black and white.</p></section>
   <div class="paper ${m.ui.card}">
-    <article class="card runner"><h3>${race.name}</h3><p>${facts} Finish ${m.when(sim.points[last].likely)} (${range(sim.points[last])}).</p>
-      <table><thead><tr><th>Place</th><th>Arrive</th><th>Until the next one</th></tr></thead><tbody>${sim.points.map((p, i) => { const s = sim.sections[i], f = plan.sections[i], w = water.get(i); return html`<tr>
-        <th scope="row">${names[i]}<small>km ${km(p.at)}</small></th><td>${i ? line(p) : html`<b>${m.when(0)}</b>`}${m.limits[i] && html`<small class="ink">Cut-off ${m.when(m.limits[i])}</small>`}</td>
-        <td>${s ? html`${km(s.distance)} km, +${Math.round(s.up)} m, ${span(s.likely)}<small class="ink">${things(f.items)}</small>${w && html`<small class="ink">Fill ${litres(Math.min(w.water, m.fuel.flasks))}${supplyAt.has(i) && i > 0 ? (m.places[i].bag ? '. Pick up your bag' : '. Restock from your crew') : ''}</small>`}${!w && html`<small class="ink">No water here</small>`}` : 'Done'}</td></tr>`; })}</tbody></table>
-      ${race.note && html`<p>${race.note}</p>`}</article>
-    <article class="card crew"><h3>${race.name}: crew</h3><p>${facts}</p>
-      ${crew.length ? html`<table><thead><tr><th>Where</th><th>Be there by</th><th>Likely</th><th>Latest</th><th>Hand over</th></tr></thead><tbody>${crew.map((i) => { const p = sim.points[i], s = supplyAt.get(i); return html`<tr>
-        <th scope="row">${names[i]}<small>km ${km(p.at)}</small>${m.limits[i] && html`<small>Cut-off ${m.when(m.limits[i])}</small>`}</th><td>${m.when(Math.max(0, p.best - 900))}</td><td><b>${m.when(p.likely)}</b>${i < last && html`<small>Stops ${m.places[i].stop} min</small>`}</td><td>${m.when(p.worst)}</td>
-        <td>${s ? html`<ul>${contents(m, s).map((x) => html`<li>${x.text}</li>`)}</ul>` : ''}${water.has(i) && html`<small class="ink">Fill ${litres(Math.min(water.get(i).water, m.fuel.flasks))} of water</small>`}</td></tr>`; })}</tbody></table>
-        <p>“Be there by” is 15 minutes before the best time. One race in ten arrives after the latest time.</p>` : html`<p>No aid station has crew. Tick “Crew” on one under Course.</p>`}
-      ${race.note && html`<p>${race.note}</p>`}</article></div>`;
+    <article class="card runner">${top('Runner')}${picture(366, 'stripes-runner')}${runner}
+      <p class="foot">Under each time: from a good day to a bad day. Finish ${m.when(end.likely)}.</p>${race.note && html`<p class="note">${race.note}</p>`}</article>
+    <article class="card crew">${top('Crew')}${picture(660, 'stripes-crew')}
+      ${crew.length ? html`${meet}<p class="foot">“Be there by” is 15 minutes before a very good day. One race in ten comes in after “Latest”.</p>` : html`<p>No aid station has crew. Tick “Crew” on one under Course.</p>`}
+      ${race.note && html`<p class="note">${race.note}</p>`}</article></div>`;
+}
+
+export function races(all, current, armed) {
+  return html`<div class="bar"><h2>My races</h2><button type="button" class="quiet" data-do="close-races">Close</button></div>
+    ${all.length ? html`<ul class="races">${all.map((r) => html`<li><div><b>${r.name}</b><small>${r.date}, ${r.km.toFixed(1)} km</small></div>
+      ${r.id === current ? html`<span class="soft">Open now</span>` : html`<button type="button" data-do="open-kept" data-id="${r.id}" aria-label="Open ${r.name}">Open</button>
+        <button type="button" class="quiet" data-do="drop-kept" data-id="${r.id}" aria-label="Delete ${r.name}">${armed === r.id ? 'Really delete?' : 'Delete'}</button>`}</li>`)}</ul>`
+      : html`<p class="soft">Every race you open is kept here, with its aid stations and bags.</p>`}
+    <p class="soft">They stay in this browser. Your pace, fuel and products are the same for all of them. A plan file moves one race, with your pace, to another device.</p>
+    <div class="row"><button type="button" data-do="save-plan">Save this plan as a file</button><button type="button" data-do="choose" data-input="plan-file">Open a plan file</button></div>`;
 }
