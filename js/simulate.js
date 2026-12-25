@@ -5,6 +5,7 @@ import { darkness, sunHeight } from './sun.js';
 
 const TIMES = 500; // races run for the best and worst times
 export const BEST = 0.1, WORST = 0.9; // 1 race in 10 is faster than "best", 1 in 10 slower than "worst"
+const SHAKY = 0.08; // how far the time of one hour can be off without it saying anything about your day
 const SLOT = 300; // seconds between looks at the sun
 const LONGEST = 200 * 3600;
 
@@ -28,6 +29,8 @@ const pick = (sorted, share) => {
  * course: from measure(). slopes: descents with { from, to, level }. start: UTC ms.
  * stops: [{ at, stop, cutoff }] in order, with `at` in metres and the rest in seconds.
  * startMinute: clock time of the start, in minutes. limit: cut-off at the finish, in seconds, or null.
+ * real: seconds at which each stop, and last the finish, was really reached; null where not yet.
+ * slow: ground slower than its gradient, [{ from, to, percent }]. heat: % slower from 12:00 to 18:00.
  * runner: { curve, effort %, fade % per hour, nightFlat %, nightDown %, swing % }.
  *
  * goal: seconds to finish in, or null. With a goal every step is made faster or slower by the same share, and the result
@@ -38,13 +41,16 @@ const pick = (sorted, share) => {
  * `chance` the share of races inside the cut-off. sections[i] runs from points[i] to points[i + 1], with
  * { distance, up, down, best, likely, worst, dark, mayBeDark, heat }, in seconds on the move.
  */
-export function simulate(course, slopes, stops, runner, start, startMinute = 0, limit = null, goal = null) {
+export function simulate(course, slopes, stops, runner, start, { startMinute = 0, limit = null, goal = null, real = [], slow = [], heat = 0 } = {}) {
   const { count, step, grade } = course;
   const plain = new Float64Array(count), rough = new Float64Array(count), night = new Float64Array(count);
   for (let i = 0; i < count; i++) {
     plain[i] = (step / 1000) * paceAt(runner.curve, grade[i]) * (1 + runner.effort / 100);
     // Dark matters most downhill, and half as much on climbs, where you walk anyway.
     night[i] = (grade[i] < -3 ? runner.nightDown : grade[i] > 8 ? runner.nightFlat / 2 : runner.nightFlat) / 100;
+  }
+  for (const s of slow) {
+    for (let i = Math.floor(s.from / step); i < Math.min(count, s.to / step); i++) plain[i] *= 1 + s.percent / 100;
   }
   for (const s of slopes) {
     for (let i = Math.floor(s.from / step); i < Math.min(count, s.to / step); i++) if (grade[i] < -3) rough[i] = ROUGH[s.level].slow;
@@ -56,35 +62,48 @@ export function simulate(course, slopes, stops, runner, start, startMinute = 0, 
   };
   const places = [...stops, { at: course.distance, stop: 0, cutoff: limit }];
 
-  const race = (luck, clocks) => {
+  const hot = (t) => { const hour = ((startMinute + t / 60) % 1440) / 60; return hour >= 12 && hour < 18; };
+
+  /** One race. Where you have really been, the clock is set to the real time; `asIs` leaves that out. */
+  const race = (luck, clocks, asIs = false) => {
     const arrive = [], fade = (runner.fade / 100) * luck.fade;
     let t = 0, moving = 0, next = 0;
     if (clocks) clocks[0] = 0;
     for (let i = 0; i < count; i++) {
       const dt = plain[i] * luck.pace * luck.section[next] * tired(fade, moving / 3600)
-        * (1 + rough[i] * luck.rough) * (1 + night[i] * luck.night * darkAt(t));
+        * (1 + rough[i] * luck.rough) * (1 + night[i] * luck.night * darkAt(t)) * (heat && hot(t) ? 1 + heat / 100 : 1);
       const end = (i + 1) * step;
       let paused = 0;
       while (next < places.length - 1 && places[next].at <= end) {
-        arrive.push(t + paused + dt * Math.max(0, (places[next].at - i * step) / step));
+        const guess = t + paused + dt * Math.max(0, (places[next].at - i * step) / step), here = asIs ? guess : real[next] ?? guess;
+        arrive.push(here);
+        paused += here - guess; moving = Math.max(0, moving + here - guess);
         paused += places[next].stop * luck.stop;
         next++;
       }
       t += dt + paused; moving += dt;
       if (clocks) clocks[i + 1] = t;
     }
-    arrive.push(t);
+    arrive.push(asIs ? t : real[places.length - 1] ?? t);
     return arrive;
   };
   const even = { pace: 1, fade: 1, rough: 1, night: 1, stop: 1, section: places.map(() => 1) };
-  const swing = runner.swing / 100;
+  let swing = runner.swing / 100;
+  const known = places.findLastIndex((_, i) => real[i] != null);
+  if (known >= 0) {
+    // How the race is going says something about your day: more the longer you have run, less the surer you were before.
+    const own = race(even, null, true)[known], noise = SHAKY / Math.sqrt(Math.max(0.25, real[known] / 3600));
+    const trust = swing ** 2 / (swing ** 2 + noise ** 2);
+    even.pace = Math.exp(trust * Math.max(-0.7, Math.min(0.7, Math.log(real[known] / own))));
+    swing *= Math.sqrt(1 - trust);
+  }
   /** Runs the race many times: when each place is reached, and how long each section takes. */
   const often = () => {
     const roll = dice(20260), arrivals = places.map(() => []), lengths = places.map(() => []);
     for (let n = 0; n < TIMES; n++) {
       const about = (spread) => Math.exp(roll() * spread);
       const luck = {
-        pace: about(swing), fade: about(0.45), rough: about(0.35), night: about(0.35), stop: about(0.35),
+        pace: even.pace * about(swing), fade: about(0.45), rough: about(0.35), night: about(0.35), stop: about(0.35),
         section: places.map(() => about(0.03)),
       };
       const arrive = race(luck);
@@ -106,6 +125,7 @@ export function simulate(course, slopes, stops, runner, start, startMinute = 0, 
     }
     const push = (low + high) / 2;
     for (let i = 0; i < count; i++) plain[i] *= push;
+    even.pace = 1;
     aim = { push: push - 1, chance, reached: push > 0.31 && push < 3.99 };
   }
   const clocks = new Float64Array(count + 1), likely = race(even, clocks), { arrivals, lengths } = often();
@@ -120,15 +140,14 @@ export function simulate(course, slopes, stops, runner, start, startMinute = 0, 
   }));
   const sections = places.map((p, i) => {
     const a = points[i], b = points[i + 1], every = 60;
-    let dark = 0, hot = 0, all = 0, mayBeDark = false;
+    let dark = 0, heated = 0, all = 0, mayBeDark = false;
     for (let t = a.leave; t < b.likely; t += every) {
-      const hour = ((startMinute + t / 60) % 1440) / 60;
-      all++; dark += darkAt(t) > 0.5 ? 1 : 0; hot += hour >= 12 && hour < 18 ? 1 : 0;
+      all++; dark += darkAt(t) > 0.5 ? 1 : 0; heated += hot(t) ? 1 : 0;
     }
     for (let t = a.best + a.leave - a.likely; t <= b.worst; t += SLOT) if (darkAt(t) > 0.5) { mayBeDark = true; break; }
     return {
-      distance: b.at - a.at, ...between(course, a.at, b.at), ...range(lengths[i], b.likely - a.leave),
-      dark: all ? (dark / all) * (b.likely - a.leave) : 0, mayBeDark, heat: all ? hot / all : 0,
+      distance: b.at - a.at, ...between(course, a.at, b.at), ...range(lengths[i], Math.max(0, b.likely - a.leave)),
+      dark: all ? (dark / all) * (b.likely - a.leave) : 0, mayBeDark, heat: all ? heated / all : 0,
     };
   });
   const clockAt = (d) => {

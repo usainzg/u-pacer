@@ -22,7 +22,7 @@ const row = (label, control, unit, help) =>
 const segments = (path, options, value) =>
   html`<div class="seg" role="group">${options.map(([v, text]) => html`<button type="button" data-do="pick" data-path="${path}" data-value="${v}" aria-pressed="${v === value ? 'true' : 'false'}">${text}</button>`)}</div>`;
 
-const TABS = [['splits', 'Splits'], ['course', 'Course'], ['pace', 'My pace'], ['fuel', 'Fuel'], ['bags', 'Drop bags'], ['cards', 'Cards']];
+const TABS = [['splits', 'Splits'], ['course', 'Course'], ['pace', 'My pace'], ['fuel', 'Fuel'], ['bags', 'Drop bags'], ['cards', 'Cards'], ['day', 'Race day']];
 export const tabs = (m) => TABS.map(([id, name]) =>
   html`<button type="button" role="tab" id="tab-${id}" aria-controls="view" aria-selected="${id === m.ui.tab ? 'true' : 'false'}" tabindex="${id === m.ui.tab ? 0 : -1}" data-do="pick" data-path="ui.tab" data-value="${id}">${name}</button>`);
 
@@ -39,7 +39,7 @@ export function head(m, width, zones) {
         ${sim.goal && goalLine(race.goal, sim.goal)}</div>
       <dl class="finish" aria-label="Predicted finish">${goal('best', 'Best')}${goal('likely', sim.goal ? 'Goal finish' : 'Likely finish')}${goal('worst', 'Worst')}</dl></div>
     <div class="chart" id="profile-box">${profile(m, width)}</div>
-    <p class="key"><span>Sky: the light when you get there.</span>${STEEP.map((g, i) => m.steep.some((s) => s.level === i + 1) && html`<span><i class="swatch s${i + 1}"></i>${i ? '' : 'Climb over '}${g}%${i === STEEP.length - 1 ? ' or more' : ''}</span>`)}${m.slopes.some((s) => s.level) && html`<span><i class="swatch"></i>Rough descent</span>`}</p>
+    <p class="key"><span>Sky: the light when you get there.</span>${STEEP.map((g, i) => m.steep.some((s) => s.level === i + 1) && html`<span><i class="swatch s${i + 1}"></i>${i ? '' : 'Climb over '}${g}%${i === STEEP.length - 1 ? ' or more' : ''}</span>`)}${m.slopes.some((s) => s.level) && html`<span><i class="swatch"></i>Rough descent</span>`}${m.slow.length > 0 && html`<span><i class="swatch slow-key"></i>Slow ground</span>`}</p>
     ${!course.hasEle && html`<p class="warn">This GPX has no elevation, so every section is timed as flat. Export it again with elevation for useful times.</p>`}`;
 }
 
@@ -67,8 +67,8 @@ const realTime = (m, p) => {
   return html`<small>Real ${m.when(t)}, ${gap === 0 ? 'the same' : `${span(Math.abs(gap) * 60)} ${gap > 0 ? 'later' : 'earlier'}`}</small>`;
 };
 
-function cutoff(m, i) {
-  const limit = m.limits[i], { likely, chance } = m.sim.points[i];
+function cutoff(m, i, point = m.sim.points[i]) {
+  const limit = m.limits[i], { likely, chance } = point;
   if (!limit) return html`<span class="soft">–</span>`;
   const [kind, word] = chance >= 0.95 ? ['good', 'Safe'] : chance >= 0.7 ? ['tight', 'Tight'] : ['bad', 'At risk'];
   const spare = limit - likely;
@@ -118,7 +118,13 @@ export function course(m) {
     ${slopes.length ? html`<div class="scroll"><table class="edit"><thead><tr><th>Where</th><th>Drop</th><th>Average</th><th>Ground</th></tr></thead><tbody>${slopes.map((s) => html`<tr>
       <td data-l="Where">km ${km(s.from)} to ${km(s.to)}</td><td data-l="Drop">${Math.round(s.drop)} m</td><td data-l="Average">−${Math.abs(s.grade).toFixed(0)}%</td>
       <td data-l="Ground">${choice(`race.levels.${s.id}`, ROUGH.map((r, i) => [i, r.slow ? `${r.name}, ${r.slow * 100}% slower` : r.name]), s.level, 'whole', `Ground from km ${km(s.from)}`)}</td></tr>`)}</tbody></table></div>`
-      : html`<p class="soft">No descent of 100 m or more.</p>`}</section>`;
+      : html`<p class="soft">No descent of 100 m or more.</p>`}</section>
+  <section><h2>Heat and slow ground</h2><div class="fields two">${row('Slower from 12:00 to 18:00', number('race.heat', race.heat, 0, 100, 1, 'Slower in the afternoon'), '%', 'For a hot day. Extra water for those hours is under Fuel.')}</div>
+    <p class="soft">Mud, snow, sand, scrambling or a queue: anywhere that is slower than its gradient, up or down.</p>
+    ${race.slow.length > 0 && html`<div class="scroll"><table class="edit"><thead><tr><th>From km</th><th>To km</th><th>Slower, %</th><th></th></tr></thead><tbody>${race.slow.map((x, i) => html`<tr>
+      <td data-l="From km">${number(`race.slow.${i}.from`, x.from, 0, km(m.course.distance, 2), 'any', 'From km')}</td><td data-l="To km">${number(`race.slow.${i}.to`, x.to, 0, km(m.course.distance, 2), 'any', 'To km')}</td>
+      <td data-l="Slower, %">${number(`race.slow.${i}.percent`, x.percent, 0, 300, 5, 'Slower, %')}</td><td><button type="button" class="quiet" data-do="remove-slow" data-i="${i}" aria-label="Remove slow ground from km ${x.from}">Remove</button></td></tr>`)}</tbody></table></div>`}
+    <div class="row"><button type="button" data-do="add-slow">Add slow ground</button></div></section>`;
 }
 
 export function myPace(m, width) {
@@ -206,7 +212,7 @@ export function cards(m) {
   const top = (what) => html`<header><h3>${race.name}</h3><span>${what}</span></header>
     <p class="facts">${m.dateText}, start ${race.time}. ${km(course.distance)} km, +${Math.round(course.up)} m, −${Math.round(course.down)} m.</p>`;
   const rough = m.slopes.some((s) => s.level), night = sim.sections.some((s) => s.dark > 0), steep = m.steep.some((s) => s.level > 1);
-  const picture = (width, id) => m.ui.profile && html`<figure>${paperProfile(m, width, id)}<figcaption>${[night && 'Grey sky: night', steep && 'dark ground: steep climb', rough && 'stripes: rough descent'].filter(Boolean).join(', ')}</figcaption></figure>`;
+  const picture = (width, id) => m.ui.profile && html`<figure>${paperProfile(m, width, id)}<figcaption>${[night && 'Grey sky: night', steep && 'dark ground: steep climb', rough && 'stripes: rough descent', m.slow.length && 'thick line: slow ground'].filter(Boolean).join(', ')}</figcaption></figure>`;
 
   const runner = sim.points.map((p, i) => {
     const s = sim.sections[i], place = m.places[i];
@@ -231,7 +237,9 @@ export function cards(m) {
   return html`<section class="screen"><div class="bar"><h2>Cards to print</h2>${segments('ui.card', [['runner', 'Runner'], ['crew', 'Crew'], ['both', 'Both']], m.ui.card)}
       ${segments('ui.times', [['clock', 'Clock time'], ['race', 'Race time']], m.ui.times)}${tick('ui.profile', m.ui.profile, 'Race profile')}<button type="button" class="primary" data-do="print">Print or save as PDF</button></div>
     <div class="field wide-field"><label for="f-race.note">Note on the cards</label>${field('race.note', 'text', race.note, html`placeholder="Crew phone, bib number, car park" maxlength="200"`)}</div>
-    <p class="soft">The runner card is 10.5 cm wide, to fold into a pocket or a phone case. Print at 100%. Everything reads in black and white.</p></section>
+    <p class="soft">The runner card is 10.5 cm wide, to fold into a pocket or a phone case. Print at 100%. Everything reads in black and white.</p>
+    <div class="row"><button type="button" data-do="send-crew">Send the plan to my crew</button><button type="button" data-do="watch-gpx">GPX for my watch</button></div>
+    <p class="soft">The crew get a text message. The GPX has your aid stations as waypoints, each named with its likely time.</p></section>
   <div class="paper ${m.ui.card}">
     <article class="card runner">${top('Runner')}${picture(366, 'stripes-runner')}${runner}
       <p class="foot">Under each time: from a good day to a bad day. Finish ${m.when(end.likely)}.</p>${race.note && html`<p class="note">${race.note}</p>`}</article>
@@ -248,4 +256,28 @@ export function races(all, current, armed) {
       : html`<p class="soft">Every race you open is kept here, with its aid stations and bags.</p>`}
     <p class="soft">They stay in this browser. Your pace, fuel and products are the same for all of them. A plan file moves one race, with your pace, to another device.</p>
     <div class="row"><button type="button" data-do="save-plan">Save this plan as a file</button><button type="button" data-do="choose" data-input="plan-file">Open a plan file</button></div>`;
+}
+
+export function raceDay(m) {
+  const { live, sim, names, plan } = m, last = names.length - 1, real = [0, ...m.real], at = real.findLastIndex((t) => t !== null), next = at + 1;
+  const end = live.points[last], late = Math.round((end.likely - sim.points[last].likely) / 60), when = (t) => m.when(t, 'clock');
+  const gap = (t, planned) => { const d = Math.round((t - planned) / 60); return d ? `${span(Math.abs(d) * 60)} ${d > 0 ? 'behind' : 'ahead of'} plan` : 'on plan'; };
+  const mixed = real.filter((t) => t !== null).some((t, i, all) => i && t <= all[i - 1]);
+  const s = plan.sections[at], leg = plan.legs.find((l) => l.from === at), ahead = live.sections[at];
+  return html`<section>
+    ${mixed && html`<p class="warn">These times are not in order. Check them below.</p>`}
+    ${at === last ? html`<h2>Finished in ${span(real[last])}</h2><p>${gap(real[last], sim.points[last].likely)}. Well run.</p>` : html`
+    <div class="now"><div><p class="soft">Next, in ${km(ahead.distance)} km with ${Math.round(ahead.up)} m up and ${Math.round(ahead.down)} m down</p><h2>${names[next]}</h2>
+        <p class="eta">${when(live.points[next].likely)}</p><p>Between ${when(live.points[next].best)} and ${when(live.points[next].worst)}.</p>${m.limits[next] && html`<p>Cut-off: ${cutoff(m, next, live.points[next])}</p>`}</div>
+      <div><p class="soft">Take from ${names[at]}</p><p>${things(s.items) || 'No food'}${leg ? `, and fill ${litres(Math.min(leg.water, m.fuel.flasks))}` : ', no water here'}</p>
+        <button type="button" class="primary" data-do="here-now" data-id="${m.places[next].id}">I am at ${names[next]} now</button></div></div>
+    <p>Finish: <b>${when(end.likely)}</b>, between ${when(end.best)} and ${when(end.worst)}. ${at ? `${late ? `${span(Math.abs(late) * 60)} ${late > 0 ? 'later' : 'earlier'} than planned` : 'As planned'}.` : 'This is the plan until you log your first aid station.'}</p>
+    ${at > 0 && m.liveGoal && html`<p>${m.liveGoal.reached ? `To still make ${span(m.race.goal)}, run ${Math.abs(m.liveGoal.push * 100).toFixed(0)}% ${m.liveGoal.push < 0 ? 'faster' : 'slower'} than your own pace from here.` : `${span(m.race.goal)} is out of reach now.`}</p>`}`}</section>
+  <section><h2>Every aid station</h2><div class="scroll"><table class="log"><thead><tr><th>Aid station</th><th class="wide">Plan</th><th>Came in at</th><th>Now likely</th><th class="wide">Cut-off</th></tr></thead><tbody>
+    ${m.places.slice(1).map((place, k) => { const i = k + 1, p = live.points[i], t = real[i]; return html`<tr class="${i === last ? 'last' : ''}"><th scope="row"><div class="place"><span class="pin">${i === last ? 'F' : i}</span><span>${names[i]}<small>km ${km(p.at)}</small><span class="narrow">${t === null && i > at && m.limits[i] && cutoff(m, i, p)}</span></span></div></th>
+      <td class="wide">${when(sim.points[i].likely)}</td><td><input type="time" id="log-${place.id}" data-set="race.log.${place.id}" data-as="arrival" data-near="${Math.round(p.likely)}" value="${t === null ? '' : m.clock(t)}" aria-label="Came in at ${names[i]}"></td>
+      <td>${t !== null ? gap(t, sim.points[i].likely) : i < at ? html`<span class="soft">Not noted</span>` : html`<b>${when(p.likely)}</b><small>${when(p.best)} to ${when(p.worst)}</small>`}</td>
+      <td class="wide">${t !== null && m.limits[i] ? (t <= m.limits[i] ? 'Made it' : 'Missed') : i < at ? '' : cutoff(m, i, p)}</td></tr>`; })}</tbody></table></div>
+    <p class="soft">Each time you note moves the ones after it: the longer you have run, the more your pace so far counts. Your cards, fuel and bags stay as planned. Everything is kept on this device and works without a signal.</p>
+    ${at > 0 && html`<div class="row"><button type="button" data-do="clear-log">Clear all times</button></div>`}</section>`;
 }

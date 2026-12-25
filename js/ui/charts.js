@@ -104,6 +104,7 @@ export function profile(m, width) {
     ${m.steep.filter((s) => s.level).map((s) => html`<path class="steep s${s.level}" d="${area(s.from, s.to)}"/>`)}
     ${slopes.filter((s) => s.level).map((s) => html`<path class="rough" d="${area(s.from, s.to)}"/>`)}
     <path class="edge" d="M${line(0, course.distance)}"/>
+    ${m.slow.map((s) => html`<path class="slow" d="M${line(s.from, s.to)}"/>`)}
     ${topLabels(m, x, y, 46, left, right).map((t) => { const [r, g, b] = sky(t.at); return html`<text class="top ${r * 0.3 + g * 0.6 + b * 0.1 > 150 ? 'day' : 'night'}" x="${f(t.x)}" y="${f(t.y)}">${t.text}</text>`; })}
     ${times.map((t) => html`<line class="hour" x1="${f(t.at)}" x2="${f(t.at)}" y1="${top - 5}" y2="${top}"/><text class="tick mid" x="${f(t.at)}" y="${top - 10}">${t.text}</text>`)}
     ${kmMarks(course.distance, small ? 5 : 11).map((k, i) => html`<text class="tick mid" x="${f(x(k * 1000))}" y="${base + 16}">${k}${i ? '' : ' km'}</text>`)}
@@ -136,7 +137,7 @@ export function paperProfile(m, width, id) {
     <path class="p-land" d="${area(0, course.distance)}"/>
     ${m.steep.filter((s) => s.level > 1).map((s) => html`<path class="p-steep s${s.level}" d="${area(s.from, s.to)}"/>`)}
     ${m.slopes.filter((s) => s.level).map((s) => html`<path fill="url(#${id})" d="${area(s.from, s.to)}"/>`)}
-    <path class="p-edge" d="M${line(0, course.distance)}"/><line class="p-base" x1="${box.left}" x2="${box.left + inner}" y1="${base}" y2="${base}"/>
+    <path class="p-edge" d="M${line(0, course.distance)}"/>${m.slow.map((s) => html`<path class="p-edge p-slow" d="M${line(s.from, s.to)}"/>`)}<line class="p-base" x1="${box.left}" x2="${box.left + inner}" y1="${base}" y2="${base}"/>
     ${topLabels(m, x, y, 34, box.left, box.left + inner).map((t) => html`<text class="p-top" x="${f(t.x)}" y="${f(t.y + 4)}">${t.text}</text>`)}
     ${spots}
     ${last > 1 && x(sim.points[1].at) < 36 ? '' : html`<text x="${box.left}" y="${base + 23}">Start</text>`}

@@ -1,5 +1,5 @@
 import { between, climb, descents, measure, passes, steepness, summits } from '../js/course.js';
-import { clock, moment, pace, parsePace, parseSpan, span } from '../js/format.js';
+import { clock, moment, pace, parsePace, parseSpan, sinceStart, span } from '../js/format.js';
 import { follow, timeAt } from '../js/follow.js';
 import { planFuel } from '../js/fuel.js';
 import { readRace } from '../js/gpx.js';
@@ -9,6 +9,7 @@ import { SAMPLE_STATIONS, sampleDate, samplePoints } from '../js/sample.js';
 import { drop, everyRace, keep, take } from '../js/library.js';
 import { readStations } from '../js/stations.js';
 import { clean, fresh } from '../js/store.js';
+import { crewText, watchGpx } from '../js/share.js';
 import { simulate } from '../js/simulate.js';
 import { darkness, sunHeight } from '../js/sun.js';
 
@@ -170,7 +171,7 @@ test('race: chance of making a cut-off', () => {
   eq([chance(7200), chance(1800), chance(null)], [1, 0, null]); near(chance(3600), 0.5, 0.1);
 });
 test('race: afternoon heat is a share of the section', () => {
-  near(simulate(flat, [], [], RUNNER, NOON, 11 * 60).sections[0].heat, 0.5, 0.02);
+  near(simulate(flat, [], [], RUNNER, NOON, { startMinute: 11 * 60 }).sections[0].heat, 0.5, 0.02);
 });
 test('race: two stations on the same spot do not break it', () => {
   const r = simulate(flat, [], [{ at: 5000, stop: 60 }, { at: 5000, stop: 60 }, { at: 19999, stop: 0 }], RUNNER, NOON);
@@ -179,7 +180,7 @@ test('race: two stations on the same spot do not break it', () => {
 
 test('goal: the plan finishes on it, and says what it takes', () => {
   const c = measure(samplePoints()), stops = SAMPLE_STATIONS.map((s) => ({ at: s.km * 1000, stop: s.stop * 60 })), r = { ...RUNNER, fade: 1.5, nightFlat: 8, nightDown: 15 };
-  const go = (goal, runner = r) => simulate(c, [], stops, runner, MIDNIGHT, 0, null, goal), own = go(null).points.at(-1).likely;
+  const go = (goal, runner = r) => simulate(c, [], stops, runner, MIDNIGHT, { goal }), own = go(null).points.at(-1).likely;
   eq(go(null).goal, null);
   const fast = go(own * 0.9);
   near(fast.points.at(-1).likely, own * 0.9, 5); ok(fast.goal.push < -0.08 && fast.goal.push > -0.13, 'push'); ok(fast.goal.chance < 0.2, 'odds');
@@ -187,6 +188,47 @@ test('goal: the plan finishes on it, and says what it takes', () => {
   // The same pace set as effort gives the same race.
   near(go(null, { ...r, effort: fast.goal.push * 100 }).points[3].likely, fast.points[3].likely, 5);
   eq(go(600).goal.reached, false);
+});
+
+test('race day: real times move the rest, more so the longer you have run', () => {
+  const stops = [5000, 10000, 15000].map((at) => ({ at, stop: 0, cutoff: 5600 })), go = (real, more = {}) => simulate(flat, [], stops, RUNNER, NOON, { real, ...more });
+  const plan = go([]), slow = go([1980, 3960]), [, a, b, c, end] = slow.points; // 10% slower than 6:00 per km
+  eq([a.best, a.likely, a.worst, b.likely], [1980, 1980, 1980, 3960]);
+  const rest = end.likely - 3960;
+  ok(rest > 3600 * 1.01 && rest < 3600 * 1.1, `between the plan and the pace so far: ${rest}`);
+  ok(end.worst - end.best < plan.points[4].worst - plan.points[4].best, 'surer');
+  ok(c.chance < plan.points[3].chance, 'cut-off odds');
+  ok(go([1980]).points[4].likely - 1980 - 5400 < (rest - 3600) * 1.5, 'one time says less');
+  const push = go([1980, 3960], { goal: 7200 }).goal.push; near(push, -0.1, 0.005);
+  eq(go([1800, 3600, 5400, 7300]).points[4].likely, 7300);
+  near(go([null, 3960]).points[2].likely, 3960, 0);
+});
+test('race day: a clock time lands on the right day', () => {
+  eq([sinceStart('03:30', 23 * 60, 16000), sinceStart('23:10', 23 * 60, 1200), sinceStart('01:00', 18 * 60, 110000), sinceStart('', 0, 0)], [16200, 600, 111600, null]);
+});
+test('slow ground and heat add time only where they are', () => {
+  const time = (more) => simulate(flat, [], [], RUNNER, NOON, more).points.at(-1).likely;
+  near(time({ slow: [{ from: 5000, to: 10000, percent: 20 }] }), 7200 + 360, 4);
+  near(time({ heat: 10, startMinute: 13 * 60 }), 7920, 3); near(time({ heat: 10, startMinute: 60 }), 7200, 3);
+});
+
+// ---- sharing ----
+test('watch GPX: waypoints are exactly on the line, and it opens again', () => {
+  const c = measure(line(3000, (d) => d / 10, 70)), text = watchGpx('A & B', c, [{ at: 1000, name: 'Hut <1> 03:34' }, { at: 1000, name: 'Same' }, { at: 2990, name: 'End' }]);
+  const race = readRace(text);
+  eq([race.name, race.places.map((p) => p.name)], ['A & B', ['Hut <1> 03:34', 'Same', 'End']]);
+  for (const p of race.places) ok(race.points.some((q) => q[0] === p.lng && q[1] === p.lat), p.name);
+  near(measure(race.points).distance, c.distance, 1); near(passes(c, race.places[0])[0], 1000, 1);
+});
+test('crew message: only crew stations, with times and what to bring', () => {
+  const m = {
+    race: { name: 'R', time: '08:00', note: 'Call me' }, dateText: 'Sat', course: { distance: 20000 }, names: ['Start', 'Hut', 'School', 'Finish'], fuel: { flasks: 1000 },
+    places: [{}, { crew: false }, { crew: true }, { crew: false }], limits: [null, null, 9000, null], when: (t) => span(t),
+    sim: { points: [0, 3600, 7200, 10800].map((t) => ({ at: t, best: t - 60, likely: t, worst: t + 60 })) },
+    plan: { supplies: [{ point: 2 }], legs: [{ from: 2, water: 1500 }] },
+  };
+  const text = crewText(m, () => [{ text: '2 × Gel' }]);
+  ok(!text.includes('Hut'), 'no crew there'); ok(/School, km 7.2\nLikely 2:00, between 1:59 and 2:01\nCut-off 2:30\nBring: 1.0 L of water, 2 × Gel/.test(text), text); ok(text.endsWith('Call me'), 'note');
 });
 
 // ---- comparing with a recording ----

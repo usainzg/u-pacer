@@ -25,7 +25,7 @@ export const newStation = (more = {}) => ({
 
 export function sampleRace(zone) {
   return {
-    id: 'sample', name: 'Example ultra 82K', sample: true, goal: null, actual: null, points: samplePoints(), date: sampleDate(), time: '23:00', zone,
+    id: 'sample', name: 'Example ultra 82K', sample: true, goal: null, actual: null, log: {}, slow: [], heat: 0, points: samplePoints(), date: sampleDate(), time: '23:00', zone,
     stations: SAMPLE_STATIONS.map((s) => newStation(s)), finishCutoff: SAMPLE_FINISH, finishCrew: true,
     startExtras: [], levels: {}, note: '',
   };
@@ -59,6 +59,8 @@ export function clean(saved, zone) {
     v: 1,
     race: {
       id: str(r.id) || newId(), goal: num(r.goal, 60, 720000, null), actual: cleanActual(r.actual),
+      log: Object.fromEntries(Object.entries(r.log ?? {}).filter(([, t]) => Number.isFinite(t) && t > 0)), heat: num(r.heat, 0, 100, 0),
+      slow: list(r.slow).map((x) => ({ from: num(x?.from, 0, 2000, 0), to: num(x?.to, 0, 2000, 0), percent: num(x?.percent, 0, 300, 20) })),
       name: str(r.name, 'Race'), sample: r.sample === true, points, zone: known,
       date: /^\d{4}-\d\d-\d\d$/.test(r.date) ? r.date : base.race.date, time: /^\d\d:\d\d$/.test(r.time) ? r.time : '08:00',
       stations: list(r.stations).map((s) => newStation({

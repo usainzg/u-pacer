@@ -13,6 +13,14 @@ export function parseSpan(text) {
   return !m || Number(m[2] ?? 0) > 59 ? null : Number(m[1]) * 3600 + Number(m[2] ?? 0) * 60;
 }
 
+/** Seconds since the start for a clock time, on the day that comes closest to `near` seconds. Null when it is not a time. */
+export function sinceStart(text, startMinute, near) {
+  const m = String(text).match(/^(\d{1,2}):(\d{2})/);
+  if (!m) return null;
+  const first = (Number(m[1]) * 60 + Number(m[2]) - startMinute) * 60, t = first + Math.round((near - first) / 86400) * 86400;
+  return t > 0 ? t : t + 86400;
+}
+
 /** Seconds per km as m:ss. */
 export function pace(s) {
   const t = Math.round(s);

@@ -1,12 +1,13 @@
 // Holds the plan, works everything out again after each change, and answers clicks, typing and files.
 import { descents, guessRough, measure, metres, passes, steepness, summits } from './course.js';
-import { clock, dayName, km, longDate, moment, pace, parsePace, parseSpan, span, weekday } from './format.js';
+import { clock, dayName, km, longDate, moment, pace, parsePace, parseSpan, sinceStart, span, weekday } from './format.js';
 import { follow, timeAt } from './follow.js';
 import { planFuel } from './fuel.js';
 import { readRace } from './gpx.js';
 import { estimate, learn, paceAt, piecesOf } from './pace.js';
 import { drop, everyRace, keep, take } from './library.js';
 import { readRecording } from './recording.js';
+import { crewText, watchGpx } from './share.js';
 import { simulate } from './simulate.js';
 import { readStations } from './stations.js';
 import { clean, load, newId, newStation, save } from './store.js';
@@ -33,14 +34,16 @@ function work() {
   const slopes = measured.slopes.map((s) => ({ ...s, level: race.levels[s.id] ?? guessRough(s.grade) }));
   const start = moment(race.date, race.time, race.zone), [h, min] = race.time.split(':').map(Number);
   const stops = race.stations.map((s) => ({ at: s.km * 1000, stop: s.stop * 60, cutoff: s.cutoff }));
-  const run = (goal) => simulate(course, slopes, stops, runner, start, h * 60 + min, race.finishCutoff, goal), sim = run(race.goal);
+  const slow = race.slow.map((s) => ({ from: Math.min(s.from, s.to) * 1000, to: Math.min(end, Math.max(s.from, s.to) * 1000), percent: s.percent })).filter((s) => s.to > s.from);
+  const run = (more) => simulate(course, slopes, stops, runner, start, { startMinute: h * 60 + min, limit: race.finishCutoff, slow, heat: race.heat, ...more });
+  const sim = run({ goal: race.goal }), real = [...race.stations.map((s) => s.id), 'finish'].map((id) => race.log[id] ?? null);
   const places = [
     { id: 'start', water: true, bag: false, crew: false, eat: 0, extras: race.startExtras }, ...race.stations,
     { id: 'finish', water: false, bag: false, crew: race.finishCrew, eat: 0, stop: 0, extras: [] },
   ];
   const atClock = (t) => clock(start + t * 1000, race.zone), firstDay = weekday(start, race.zone);
   model = {
-    race, runner, fuel, ui, packed, run, course, slopes, sim, places, steep: measured.steep, tops: measured.tops,
+    race, runner, fuel, ui, packed, run, course, slow, real, start, slopes, sim, places, steep: measured.steep, tops: measured.tops,
     names: ['Start', ...race.stations.map((s) => s.name || 'Aid station'), 'Finish'],
     limits: [null, ...race.stations.map((s) => s.cutoff), race.finishCutoff],
     plan: planFuel(sim.sections, places, fuel), startMinute: h * 60 + min, clock: atClock, dateText: longDate(start, race.zone),
@@ -54,16 +57,24 @@ function work() {
       return `${day === firstDay && t < 86400 ? '' : `${day} `}${atClock(t)}`;
     },
   };
+  // Only this tab needs the race as it is going, and it is slow to work out.
+  if (ui.tab === 'day') {
+    model.live = run({ real });
+    model.liveGoal = race.goal && run({ real, goal: race.goal }).goal;
+  }
 }
 
 function draw() {
   width = Math.floor($('head').clientWidth);
   show($('head'), views.head(model, width, zones));
   show($('tabs'), html`${views.tabs(model)}`);
-  const { tab } = model.ui, view = { splits: views.splits, course: views.course, pace: views.myPace, fuel: views.fuel, bags: views.bags }[tab];
+  const { tab } = model.ui, bar = $('tabs'), chosen = $(`tab-${tab}`), view = { splits: views.splits, course: views.course, pace: views.myPace, fuel: views.fuel, bags: views.bags, day: views.raceDay }[tab];
+  // On a phone the tabs do not all fit: bring the chosen one into sight.
+  if (document.body.dataset.tab !== tab) bar.scrollLeft = chosen.offsetLeft - bar.offsetLeft - (bar.clientWidth - chosen.offsetWidth) / 2;
   if ($('view').dataset.tab !== tab) { $('view').replaceChildren(); $('view').dataset.tab = tab; }
   show($('view'), view ? view(model, width) : html``);
   $('view').hidden = tab === 'cards';
+  document.body.dataset.tab = tab; // on a phone, Race day hides the profile
   // The cards are always on the page, so that Ctrl+P prints them from any tab.
   $('cards').classList.toggle('shown', tab === 'cards');
   show($('cards'), views.cards(model));
@@ -119,6 +130,7 @@ function say(text, bad = false) {
 
 // ---- Typing ----
 const READ = {
+  arrival: (v, el) => sinceStart(v, model.startMinute, Number(el.dataset.near)),
   text: (v) => v.trim(), bool: (_, el) => el.checked, whole: (v) => Number(v), date: (v) => v || undefined, time: (v) => v || undefined,
   span: (v) => (v.trim() ? parseSpan(v) || undefined : null), pace: (v) => parsePace(v) ?? undefined,
   number: (v, el) => {
@@ -158,6 +170,13 @@ function relearn() {
   runner.curve = found.curve;
   if (found.fade !== null) runner.fade = Math.round(found.fade * 1000) / 10;
   return true;
+}
+
+function download(text, type, ending) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = Object.assign(document.createElement('a'), { href: url, download: `${state.race.name.replace(/[^\p{L}\p{N}]+/gu, '-') || 'race'}${ending}` });
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 // ---- Clicks ----
@@ -207,17 +226,38 @@ const DO = {
   },
   'remove-actual': () => change(() => { state.race.actual = null; }),
   'match-effort': () => {
-    const real = timeAt(state.race.actual.marks, model.course.distance), { push } = model.run(real).goal;
+    const real = timeAt(state.race.actual.marks, model.course.distance), { push } = model.run({ goal: real }).goal;
     const effort = Math.round(((1 + state.runner.effort / 100) * (1 + push) - 1) * 1000) / 10;
     change(() => { state.runner.effort = Math.max(-30, Math.min(50, effort)); state.race.goal = null; });
     say(`Effort is now ${Math.abs(state.runner.effort)}% ${state.runner.effort < 0 ? 'faster' : 'slower'} than your runs, under My pace. It applies to all your races.`);
   },
-  'save-plan': () => {
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ app: 'u-pacer', ...state })], { type: 'application/json' }));
-    const a = Object.assign(document.createElement('a'), { href: url, download: `${state.race.name.replace(/[^\p{L}\p{N}]+/gu, '-') || 'race'}.u-pacer.json` });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  'save-plan': () => download(JSON.stringify({ app: 'u-pacer', ...state }), 'application/json', '.u-pacer.json'),
+  'watch-gpx': () => {
+    const spots = state.race.stations.map((s, i) => ({ at: s.km * 1000, name: `${model.names[i + 1]} ${model.clock(model.sim.points[i + 1].likely)}` }));
+    download(watchGpx(state.race.name, model.course, spots), 'application/gpx+xml', '.gpx');
   },
+  'send-crew': async () => {
+    const text = crewText(model, (supply) => views.contents(model, supply));
+    if (navigator.share) {
+      try { await navigator.share({ text }); return; } catch (err) { if (err.name === 'AbortError') return; }
+    }
+    try { await navigator.clipboard.writeText(text); say('The plan for your crew is copied. Paste it into a message.'); }
+    catch { say('This browser does not allow copying. Print the crew card instead.', true); }
+  },
+  'add-slow': () => {
+    const middle = Math.round(model.course.distance / 2000);
+    change(() => state.race.slow.push({ from: middle, to: Math.min(middle + 2, model.course.distance / 1000), percent: 20 }));
+  },
+  'remove-slow': ({ i }) => change(() => state.race.slow.splice(i, 1)),
+  'here-now': ({ id }) => {
+    const now = Math.round((Date.now() - model.start) / 1000);
+    if (now <= 0 || now > model.sim.points.at(-1).worst * 1.5 + 6 * 3600) {
+      say(`By the start set above, ${model.dateText} at ${state.race.time}, the race is not on now. Correct the start, or type the time below.`, true);
+      return;
+    }
+    change(() => { state.race.log[id] = now; });
+  },
+  'clear-log': () => change(() => { state.race.log = {}; }),
 };
 document.addEventListener('click', (e) => {
   const b = e.target.closest('[data-do]');
@@ -250,7 +290,7 @@ async function openRace(file) {
   });
   change(() => {
     state.race = {
-      ...state.race, id: newId(), goal: null, actual: null, name: found.name || 'Race', sample: false, points: found.points, stations,
+      ...state.race, id: newId(), goal: null, actual: null, log: {}, slow: [], heat: 0, name: found.name || 'Race', sample: false, points: found.points, stations,
       finishCutoff: null, finishCrew: false, startExtras: [], levels: {}, note: '',
     };
     state.packed = {};
