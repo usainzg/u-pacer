@@ -7,13 +7,17 @@ const MODULES = [
 ];
 const FILES = ['./', 'css/style.css', 'manifest.webmanifest', 'icons/192.png', ...MODULES.map((f) => `js/${f}.js`)];
 const OWN = new Set(FILES.map((f) => new URL(f, self.location).href));
+let replaced = false; // this worker took the place of an earlier version
 const fresh = () => FILES.map((f) => new Request(f, { cache: 'no-cache' }));
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(fresh())));
+  e.waitUntil(caches.open(CACHE).then(async (c) => {
+    replaced = Boolean(await c.match('./'));
+    await c.addAll(fresh());
+  }));
 });
-self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim().then(() => replaced && announce())));
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET') return;
   const url = new URL(e.request.url), key = (url.origin + url.pathname).replace(/index\.html$/, '');
@@ -22,6 +26,10 @@ self.addEventListener('fetch', (e) => {
   e.respondWith(caches.open(CACHE).then((c) => c.match(key)).then((hit) => hit ?? fetch(e.request)));
   if (e.request.mode === 'navigate') e.waitUntil(update());
 });
+
+async function announce() {
+  for (const page of await self.clients.matchAll()) page.postMessage('updated');
+}
 
 let updating = null;
 /** Look for a new version once the page has loaded. All files are replaced together, so versions never mix. */
@@ -36,7 +44,7 @@ function update() {
       const before = await Promise.all(requests.map((r) => cache.match(r.url)));
       if (now.every((r, i) => mark(r) === mark(before[i]))) return;
       await Promise.all(now.map((r, i) => cache.put(requests[i].url, r)));
-      for (const page of await self.clients.matchAll()) page.postMessage('updated');
+      await announce();
     } catch { /* no connection: keep the stored version */ } finally { updating = null; }
   })();
   return updating;
